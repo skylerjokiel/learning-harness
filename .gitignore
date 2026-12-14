@@ -4,3 +4,7 @@ target/
 src-tauri/gen/
 *.log
 .DS_Store
+
+# beads local state (the shared task graph is .beads/issues.jsonl)
+*.gate.lock*
+.beads/.auto-import-*
