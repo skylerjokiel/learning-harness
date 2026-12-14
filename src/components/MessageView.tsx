@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { memo, useLayoutEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { isToolResults, type InboundKind, type Message, type Part } from "../types";
@@ -119,6 +119,30 @@ function ToolCallView({
   );
 }
 
+/** Text another thread sent here. Reports from sub-threads start collapsed to a few lines. */
+function InboundText({ text, collapsible }: { text: string; collapsible: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [overflows, setOverflows] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el && collapsible && !open) setOverflows(el.scrollHeight > el.clientHeight + 1);
+  }, [text, collapsible, open]);
+  const collapsed = collapsible && !open;
+  return (
+    <>
+      <div ref={ref} className={`inbound-text${collapsed ? " collapsed" : ""}`}>
+        {text}
+      </div>
+      {collapsible && (overflows || open) && (
+        <button className="link inbound-toggle" onClick={() => setOpen((o) => !o)}>
+          {open ? "Show less" : "Show more"}
+        </button>
+      )}
+    </>
+  );
+}
+
 export function MessageView({ message, results, titles, onOpenThread }: MessageProps) {
   if (isToolResults(message)) return null;
   const from = message.from_thread;
@@ -129,7 +153,10 @@ export function MessageView({ message, results, titles, onOpenThread }: MessageP
           {INBOUND_LABELS[from.kind] ?? "From"}{" "}
           <ThreadLink id={from.id} title={titles.get(from.id) ?? from.title} onOpen={onOpenThread} />
         </div>
-        <div className="inbound-text">{message.parts.map((p) => (p.type === "text" ? p.text : "")).join("")}</div>
+        <InboundText
+          text={message.parts.map((p) => (p.type === "text" ? p.text : "")).join("")}
+          collapsible={from.kind !== "task"}
+        />
       </div>
     );
   }
