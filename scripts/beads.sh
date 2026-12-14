@@ -26,9 +26,11 @@ ensure_bd() {
   fi
 }
 
-# Three-way merge of issues.jsonl by issue id: an issue changed on both sides
-# keeps the newer updated_at; one deleted on one side and untouched on the
-# other is dropped. Output is sorted, like `save`.
+# Three-way merge of issues.jsonl by issue id, field by field: a field changed
+# on one side only takes that side's value; a field changed on both sides
+# takes the value from the side with the newer updated_at. An issue deleted
+# on one side and untouched on the other is dropped. Output is sorted by id,
+# like `save`.
 merge_jsonl() {
   python3 - "$1" "$2" "$3" <<'PYEOF'
 import json, sys
@@ -36,25 +38,38 @@ def load(path):
     out = {}
     with open(path, encoding="utf-8") as f:
         for line in f:
-            line = line.strip()
-            if line:
-                out[json.loads(line)["id"]] = line
+            if line.strip():
+                rec = json.loads(line)
+                out[rec["id"]] = rec
     return out
 base, ours, theirs = (load(p) for p in sys.argv[1:4])
-def stamp(line):
-    return json.loads(line).get("updated_at", "")
+def merge(o, a, b):
+    newer, older = (a, b) if a.get("updated_at", "") >= b.get("updated_at", "") else (b, a)
+    out = {}
+    for k in list(newer) + [k for k in older if k not in newer]:
+        va, vb, vo = a.get(k), b.get(k), o.get(k)
+        if va == vb or vb == vo:
+            v = va
+        elif va == vo:
+            v = vb
+        else:
+            v = newer.get(k)
+        if v is not None:
+            out[k] = v
+    out["updated_at"] = newer.get("updated_at")
+    return out
 merged = {}
 for i in set(ours) | set(theirs):
     a, b, o = ours.get(i), theirs.get(i), base.get(i)
     if a and b:
-        merged[i] = a if stamp(a) >= stamp(b) else b
+        merged[i] = merge(o or {}, a, b)
     elif a or b:
         kept = a or b
         if o is None or kept != o:  # added, or changed on the side that kept it
             merged[i] = kept
 with open(sys.argv[2], "w", encoding="utf-8") as f:
     for i in sorted(merged):
-        f.write(merged[i] + "\n")
+        f.write(json.dumps(merged[i], ensure_ascii=False, separators=(",", ":")) + "\n")
 PYEOF
 }
 

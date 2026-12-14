@@ -36,8 +36,8 @@ leaving them in prose.
 **Before every commit** that changed beads, run `scripts/beads.sh save` and
 commit `.beads/issues.jsonl` with the code it describes. The file is sorted
 by id, one issue per line. `setup` registers a git merge driver
-(`.gitattributes`) that merges it by issue id, keeping the newer
-`updated_at` when both sides changed the same bead, so a local
+(`.gitattributes`) that merges it by issue id and field (when both sides changed the same field of
+the same bead, the newer `updated_at` wins), so a local
 `git merge origin/main` resolves it for you. GitHub's web merge does not run
 the driver: if a PR shows a conflict there, merge `main` into the branch
 locally, then run `scripts/beads.sh setup` to load the result.
