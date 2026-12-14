@@ -1,0 +1,585 @@
+//! Coordination tools: how threads learn about and talk to each other.
+//!
+//! Threads come in two kinds:
+//!
+//! * **Primary** threads are the top-level threads the user creates. They see
+//!   a status board of the other primaries (`list_threads`, `read_thread`),
+//!   can message another primary (`send_to_primary`), and can start
+//!   sub-threads (`spawn_subthread`).
+//! * **Sub-threads** belong to one primary and can't start sub-threads of
+//!   their own. They see nothing outside their family; to reach another
+//!   primary they ask their own primary (`ask_primary`).
+//!
+//! A primary and its sub-threads share an append-only [`crate::log`]
+//! (`post_to_log`, `read_log`). Every thread can set a one-line status
+//! (`set_status`) that shows on the board.
+//!
+//! Threads "listen" by being woken: a message from another primary, a task, a
+//! sub-thread's finished reply or a sub-thread's question is stored in the
+//! receiving thread (as a user-role message with [`Message::from_thread`])
+//! and starts a turn there. If the receiver is mid-turn the message waits in
+//! an inbox until that turn ends, because a message can't be wedged between
+//! a tool call and its result.
+//!
+//! To keep threads from running away, every message the user sends starts a
+//! *chain*, and each wake-up a thread causes in another counts against it.
+//! Once a chain has used `max_wakeups_per_chain` (setting, default 5),
+//! messages are still delivered but start nothing.
+
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+
+use crate::harness::{ChatEvent, Emit, Harness};
+use crate::log::LogKind;
+use crate::provider::ToolSpec;
+use crate::thread::{
+    excerpt, InboundKind, Message, Part, Role, Thread, ThreadRef, ThreadSummary, DEFAULT_TITLE,
+};
+use crate::{Error, Result};
+
+/// Default and maximum number of messages `read_thread` returns.
+const READ_DEFAULT: usize = 10;
+const READ_MAX: usize = 50;
+
+pub const LIST_THREADS: &str = "list_threads";
+pub const READ_THREAD: &str = "read_thread";
+pub const SEND_TO_PRIMARY: &str = "send_to_primary";
+pub const SPAWN_SUBTHREAD: &str = "spawn_subthread";
+pub const ASK_PRIMARY: &str = "ask_primary";
+pub const POST_TO_LOG: &str = "post_to_log";
+pub const READ_LOG: &str = "read_log";
+pub const SET_STATUS: &str = "set_status";
+
+fn spec(name: &str, description: &str, properties: Value, required: &[&str]) -> ToolSpec {
+    ToolSpec {
+        name: name.into(),
+        description: description.into(),
+        input_schema: json!({
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": false,
+        }),
+    }
+}
+
+/// The tools offered to a primary thread or to a sub-thread.
+pub fn tool_specs(primary: bool) -> Vec<ToolSpec> {
+    let mut tools = Vec::new();
+    if primary {
+        tools.push(spec(
+            LIST_THREADS,
+            "The status board: every primary (top-level) thread with its thread_id, title, \
+             model, whether it is working right now, its status line, the start of its latest \
+             reply, and when it last changed; plus your own sub-threads. The entry with \
+             this_thread: true is you.",
+            json!({}),
+            &[],
+        ));
+        tools.push(spec(
+            READ_THREAD,
+            "Read the recent messages of another primary thread or of one of your sub-threads, \
+             oldest first, as plain text.",
+            json!({
+                "thread_id": {"type": "string"},
+                "last_n": {
+                    "type": "integer",
+                    "description": format!("How many messages; {READ_DEFAULT} if omitted, at most {READ_MAX}."),
+                },
+            }),
+            &["thread_id"],
+        ));
+        tools.push(spec(
+            SEND_TO_PRIMARY,
+            "Send a message to another primary thread. It is woken to read it and may answer \
+             with send_to_primary; the answer arrives here as a new message. Write the message \
+             so it stands on its own: the other thread does not see this conversation.",
+            json!({
+                "thread_id": {"type": "string", "description": "A primary thread from list_threads."},
+                "message": {"type": "string"},
+            }),
+            &["thread_id", "message"],
+        ));
+        tools.push(spec(
+            SPAWN_SUBTHREAD,
+            "Start a sub-thread to work on a task in parallel. It runs the task right away and \
+             its final reply comes back to you as a new message. Sub-threads see only the task \
+             you give them and the shared log, so make the task self-contained.",
+            json!({
+                "title": {"type": "string", "description": "Short name for the sub-thread."},
+                "task": {"type": "string"},
+            }),
+            &["title", "task"],
+        ));
+    } else {
+        tools.push(spec(
+            ASK_PRIMARY,
+            "Ask your primary thread for something you can't do from here, such as \
+             information from another primary thread. It is woken to read the question; its \
+             answer comes back only if it decides to reply.",
+            json!({"message": {"type": "string"}}),
+            &["message"],
+        ));
+    }
+    tools.push(spec(
+        POST_TO_LOG,
+        "Add an entry to the log your thread family shares (your primary thread and its \
+         sub-threads). Use it for progress, findings and hand-offs that the others should see. \
+         It does not wake anyone.",
+        json!({"text": {"type": "string"}}),
+        &["text"],
+    ));
+    tools.push(spec(
+        READ_LOG,
+        "Read your thread family's shared log, oldest first. Pass since (an entry's seq) to get \
+         only newer entries.",
+        json!({"since": {"type": "integer"}}),
+        &[],
+    ));
+    tools.push(spec(
+        SET_STATUS,
+        "Set the one-line status other threads see for this thread, such as what you are \
+         working on or waiting for.",
+        json!({"status": {"type": "string"}}),
+        &["status"],
+    ));
+    tools
+}
+
+/// The turn a tool call is made from.
+pub(crate) struct CallContext<'a> {
+    pub thread: &'a Thread,
+    /// The chain this turn belongs to.
+    pub chain: &'a str,
+    pub emit: &'a Emit,
+}
+
+impl CallContext<'_> {
+    fn from(&self, kind: InboundKind) -> ThreadRef {
+        ThreadRef {
+            id: self.thread.id.clone(),
+            title: self.thread.title.clone(),
+            kind,
+            chain: self.chain.to_string(),
+        }
+    }
+}
+
+impl Harness {
+    /// Run one tool call and return its result part. Never fails: errors are
+    /// returned to the model as an error result.
+    pub(crate) async fn run_tool(
+        self: &Arc<Self>,
+        cx: &CallContext<'_>,
+        id: &str,
+        name: &str,
+        input: &Value,
+    ) -> Part {
+        let primary = cx.thread.is_primary();
+        let result = match name {
+            LIST_THREADS if primary => self.tool_list_threads(cx),
+            READ_THREAD if primary => self.tool_read_thread(cx, input),
+            SEND_TO_PRIMARY if primary => self.tool_send_to_primary(cx, input).await,
+            SPAWN_SUBTHREAD if primary => self.tool_spawn(cx, input).await,
+            ASK_PRIMARY if !primary => self.tool_ask_primary(cx, input).await,
+            POST_TO_LOG => self.tool_post(cx, input).await,
+            READ_LOG => self.tool_read_log(cx, input),
+            SET_STATUS => self.tool_set_status(cx, input).await,
+            other => Err(format!("{other} is not available in this thread")),
+        };
+        let (content, is_error) = match result {
+            Ok(c) => (c, false),
+            Err(e) => (e, true),
+        };
+        Part::ToolResult {
+            tool_call_id: id.to_string(),
+            name: name.to_string(),
+            content,
+            is_error,
+        }
+    }
+
+    fn tool_list_threads(&self, cx: &CallContext<'_>) -> Result<String, String> {
+        let all = self.list_threads().map_err(|e| e.to_string())?;
+        let card = |t: &ThreadSummary| {
+            json!({
+                "thread_id": t.id,
+                "title": t.title,
+                "model": t.model,
+                "working": self.is_running(&t.id),
+                "status": t.status,
+                "latest_reply": t.last_reply,
+                "updated_at": t.updated_at,
+            })
+        };
+        let primaries: Vec<Value> = all
+            .iter()
+            .filter(|t| t.parent_id.is_none())
+            .map(|t| {
+                let mut c = card(t);
+                let subs = all
+                    .iter()
+                    .filter(|s| s.parent_id.as_deref() == Some(t.id.as_str()));
+                if t.id == cx.thread.id {
+                    c["this_thread"] = json!(true);
+                    c["subthreads"] = Value::Array(subs.map(card).collect());
+                } else {
+                    c["subthread_count"] = json!(subs.count());
+                }
+                c
+            })
+            .collect();
+        Ok(Value::Array(primaries).to_string())
+    }
+
+    /// A thread a primary may look at: another primary, or its own sub-thread.
+    fn visible_to(&self, cx: &CallContext<'_>, id: &str) -> Result<Thread, String> {
+        let t = self.get_thread(id).map_err(|e| e.to_string())?;
+        if t.is_primary() || t.parent_id.as_deref() == Some(cx.thread.id.as_str()) {
+            Ok(t)
+        } else {
+            Err("that is another primary thread's sub-thread; only its primary can see it".into())
+        }
+    }
+
+    fn tool_read_thread(&self, cx: &CallContext<'_>, input: &Value) -> Result<String, String> {
+        let thread = self.visible_to(cx, str_arg(input, "thread_id")?)?;
+        let n = input["last_n"]
+            .as_u64()
+            .map(|n| (n as usize).clamp(1, READ_MAX))
+            .unwrap_or(READ_DEFAULT);
+        let history: Vec<&Message> = thread.history().collect();
+        let start = history.len().saturating_sub(n);
+        let mut out = format!(
+            "Thread \"{}\" ({} messages, showing the last {}):\n",
+            thread.title,
+            history.len(),
+            history.len() - start
+        );
+        for m in &history[start..] {
+            out.push('\n');
+            out.push_str(&transcript_line(m));
+        }
+        Ok(out)
+    }
+
+    async fn tool_send_to_primary(
+        self: &Arc<Self>,
+        cx: &CallContext<'_>,
+        input: &Value,
+    ) -> Result<String, String> {
+        let target = self
+            .get_thread(str_arg(input, "thread_id")?)
+            .map_err(|e| e.to_string())?;
+        let text = nonempty(input, "message")?;
+        if target.id == cx.thread.id {
+            return Err("that is this thread".into());
+        }
+        if !target.is_primary() {
+            return Err("that is a sub-thread; you can only message primary threads".into());
+        }
+        let message = Message::from_thread(text, cx.from(InboundKind::Message));
+        let status = self
+            .deliver(&target.id, vec![message], cx.emit.clone())
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(format!("Delivered to \"{}\". {status}", target.title))
+    }
+
+    async fn tool_spawn(
+        self: &Arc<Self>,
+        cx: &CallContext<'_>,
+        input: &Value,
+    ) -> Result<String, String> {
+        let title = nonempty(input, "title")?;
+        let task = nonempty(input, "task")?;
+        let mut sub = Thread::new(&cx.thread.provider, &cx.thread.model);
+        sub.title = excerpt(title, 48);
+        if sub.title.is_empty() {
+            sub.title = DEFAULT_TITLE.into();
+        }
+        sub.parent_id = Some(cx.thread.id.clone());
+        sub.system_prompt = cx.thread.system_prompt.clone();
+        self.save_new_thread(&sub).map_err(|e| e.to_string())?;
+        let note = format!("Started \"{}\": {task}", sub.title);
+        self.log(&cx.thread.id, cx.thread, LogKind::Spawned, &note, cx.emit)
+            .await;
+        let message = Message::from_thread(task, cx.from(InboundKind::Task));
+        let status = self
+            .deliver(&sub.id, vec![message], cx.emit.clone())
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(format!(
+            "Started sub-thread \"{}\" (thread_id {}). {status}",
+            sub.title, sub.id
+        ))
+    }
+
+    async fn tool_ask_primary(
+        self: &Arc<Self>,
+        cx: &CallContext<'_>,
+        input: &Value,
+    ) -> Result<String, String> {
+        let text = nonempty(input, "message")?;
+        let parent = cx.thread.primary_id().to_string();
+        self.log(&parent, cx.thread, LogKind::Ask, text, cx.emit)
+            .await;
+        let message = Message::from_thread(text, cx.from(InboundKind::Ask));
+        let status = self
+            .deliver(&parent, vec![message], cx.emit.clone())
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(format!("Asked your primary thread. {status}"))
+    }
+
+    async fn tool_post(&self, cx: &CallContext<'_>, input: &Value) -> Result<String, String> {
+        let text = nonempty(input, "text")?;
+        match self
+            .log(
+                cx.thread.primary_id(),
+                cx.thread,
+                LogKind::Post,
+                text,
+                cx.emit,
+            )
+            .await
+        {
+            Some(seq) => Ok(format!("Posted as entry {seq}.")),
+            None => Err("could not write to the log".into()),
+        }
+    }
+
+    fn tool_read_log(&self, cx: &CallContext<'_>, input: &Value) -> Result<String, String> {
+        let since = input["since"].as_u64().unwrap_or(0);
+        let entries = self
+            .get_log(cx.thread.primary_id())
+            .map_err(|e| e.to_string())?;
+        let lines: Vec<String> = entries
+            .into_iter()
+            .filter(|e| e.seq > since)
+            .map(|e| {
+                let kind = serde_json::to_value(e.kind)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_default();
+                format!(
+                    "#{} {} [{}] {}: {}",
+                    e.seq,
+                    e.at.format("%H:%M:%S"),
+                    kind,
+                    e.thread_title,
+                    e.text
+                )
+            })
+            .collect();
+        if lines.is_empty() {
+            Ok("No entries.".into())
+        } else {
+            Ok(lines.join("\n"))
+        }
+    }
+
+    async fn tool_set_status(&self, cx: &CallContext<'_>, input: &Value) -> Result<String, String> {
+        let status = excerpt(nonempty(input, "status")?, 200);
+        let s = status.clone();
+        self.modify(&cx.thread.id, move |t| t.status = Some(s))
+            .await
+            .map_err(|e| e.to_string())?;
+        self.log(
+            cx.thread.primary_id(),
+            cx.thread,
+            LogKind::Status,
+            &status,
+            cx.emit,
+        )
+        .await;
+        Ok("Status updated.".into())
+    }
+
+    /// Append to a family log and tell the UI. Returns the entry's seq.
+    pub(crate) async fn log(
+        &self,
+        primary_id: &str,
+        by: &Thread,
+        kind: LogKind,
+        text: &str,
+        emit: &Emit,
+    ) -> Option<u64> {
+        let entry = self
+            .append_log(primary_id, &by.id, &by.title, kind, text)
+            .await
+            .ok()?;
+        let seq = entry.seq;
+        emit(ChatEvent::LogAppended {
+            primary_id: primary_id.to_string(),
+            entry,
+        });
+        Some(seq)
+    }
+
+    /// Put messages from other threads into `target` and wake it if the
+    /// chain allows. If `target` is mid-turn they wait in its inbox. Returns
+    /// a sentence for the sender saying what happened.
+    pub(crate) async fn deliver(
+        self: &Arc<Self>,
+        target: &str,
+        messages: Vec<Message>,
+        emit: Emit,
+    ) -> Result<String> {
+        let Some(chain) = messages
+            .iter()
+            .rev()
+            .find_map(|m| m.from_thread.as_ref().map(|f| f.chain.clone()))
+        else {
+            return Err(Error::Stream(
+                "deliver needs a message from a thread".into(),
+            ));
+        };
+        if self.is_running(target) {
+            return Ok(self.queue(target, messages));
+        }
+        let max = self.settings().await.max_wakeups_per_chain;
+        if !self.take_wakeup(&chain, max) {
+            self.append_inbound(target, messages, &emit).await?;
+            return Ok(format!(
+                "It was not woken: this chain of automatic turns used its limit of {max} \
+                 wake-ups. It will see the message the next time the user writes there."
+            ));
+        }
+        // Claim the thread before appending, so nothing can start a turn in
+        // between.
+        let token = match self.begin_turn(target).await {
+            Ok(token) => token,
+            Err(Error::Busy) => {
+                self.refund_wakeup(&chain);
+                return Ok(self.queue(target, messages));
+            }
+            Err(e) => {
+                self.refund_wakeup(&chain);
+                self.append_inbound(target, messages, &emit).await?;
+                return Ok(format!("It could not be woken: {e}."));
+            }
+        };
+        if let Err(e) = self.append_inbound(target, messages, &emit).await {
+            self.end_turn(target);
+            return Err(e);
+        }
+        self.spawn_turn(target.to_string(), chain, false, token, emit);
+        Ok("It is working on it now.".into())
+    }
+
+    fn queue(&self, target: &str, messages: Vec<Message>) -> String {
+        self.inbox
+            .lock()
+            .unwrap()
+            .entry(target.to_string())
+            .or_default()
+            .extend(messages);
+        "That thread is busy; it gets the message when its current turn ends.".to_string()
+    }
+
+    async fn append_inbound(
+        &self,
+        target: &str,
+        messages: Vec<Message>,
+        emit: &Emit,
+    ) -> Result<()> {
+        let added = messages.clone();
+        self.modify(target, |t| t.messages.extend(messages)).await?;
+        for message in added {
+            emit(ChatEvent::MessageAdded {
+                thread_id: target.to_string(),
+                message,
+            });
+        }
+        Ok(())
+    }
+
+    /// Called when a turn ends: hand over anything that arrived meanwhile.
+    pub(crate) async fn flush_inbox(self: &Arc<Self>, thread_id: &str, emit: Emit) {
+        let pending = self.inbox.lock().unwrap().remove(thread_id);
+        if let Some(messages) = pending.filter(|m| !m.is_empty()) {
+            // Deleted thread or disk error: nothing sensible left to do.
+            let _ = self.deliver(thread_id, messages, emit).await;
+        }
+    }
+
+    /// Called when a sub-thread's turn ends: log its reply, and unless the
+    /// user started the turn, send the reply back to the primary.
+    pub(crate) async fn report_to_primary(
+        self: &Arc<Self>,
+        thread_id: &str,
+        chain: &str,
+        by_user: bool,
+        reply: &Message,
+        emit: Emit,
+    ) {
+        let Ok(thread) = self.get_thread(thread_id) else {
+            return;
+        };
+        let Some(parent) = thread.parent_id.clone() else {
+            return;
+        };
+        let text = match &reply.error {
+            Some(e) => format!("(the turn failed: {e})"),
+            None => reply.text(),
+        };
+        if text.trim().is_empty() {
+            return;
+        }
+        self.log(&parent, &thread, LogKind::Result, &text, &emit)
+            .await;
+        if by_user {
+            return; // the user is talking to the sub-thread directly
+        }
+        let from = ThreadRef {
+            id: thread.id.clone(),
+            title: thread.title.clone(),
+            kind: InboundKind::SubthreadResult,
+            chain: chain.to_string(),
+        };
+        let _ = self
+            .deliver(&parent, vec![Message::from_thread(text, from)], emit)
+            .await;
+    }
+}
+
+fn str_arg<'a>(input: &'a Value, key: &str) -> Result<&'a str, String> {
+    input[key]
+        .as_str()
+        .ok_or_else(|| format!("missing string field: {key}"))
+}
+
+fn nonempty<'a>(input: &'a Value, key: &str) -> Result<&'a str, String> {
+    let s = str_arg(input, key)?.trim();
+    if s.is_empty() {
+        Err(format!("{key} is empty"))
+    } else {
+        Ok(s)
+    }
+}
+
+/// One message as a line of plain-text transcript, for `read_thread`.
+fn transcript_line(m: &Message) -> String {
+    let mut pieces = Vec::new();
+    for p in &m.parts {
+        match p {
+            Part::Text { text } if !text.is_empty() => pieces.push(text.clone()),
+            Part::ToolCall { name, input, .. } => pieces.push(format!("(called {name} {input})")),
+            Part::ToolResult { name, content, .. } => {
+                pieces.push(format!("({name} returned: {})", excerpt(content, 200)))
+            }
+            _ => {}
+        }
+    }
+    let who = match (&m.role, &m.from_thread) {
+        (_, Some(f)) => format!("from thread \"{}\"", f.title),
+        (Role::User, None) if m.parts.iter().all(|p| matches!(p, Part::ToolResult { .. })) => {
+            "tools".to_string()
+        }
+        (Role::User, None) => "user".to_string(),
+        (Role::Assistant, None) => "assistant".to_string(),
+    };
+    format!("[{who}] {}", pieces.join(" "))
+}

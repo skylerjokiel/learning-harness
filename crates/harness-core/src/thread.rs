@@ -24,6 +24,20 @@ pub enum Part {
     Thinking {
         text: String,
     },
+    /// The model asked the harness to run a tool (assistant messages).
+    ToolCall {
+        id: String,
+        name: String,
+        input: serde_json::Value,
+    },
+    /// What a tool returned (user-role messages, as the APIs expect).
+    ToolResult {
+        tool_call_id: String,
+        name: String,
+        content: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_error: bool,
+    },
 }
 
 /// The raw, provider-specific form of an assistant message, kept so it can be
@@ -63,6 +77,35 @@ pub struct Message {
     /// far is kept, but the message is not replayed to the model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Set on a user-role message that another thread sent here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_thread: Option<ThreadRef>,
+}
+
+/// Why another thread put a message in this one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InboundKind {
+    /// A primary thread messaged another primary (`send_to_primary`).
+    Message,
+    /// A primary gave a new sub-thread its task (`spawn_subthread`).
+    Task,
+    /// A sub-thread finished a turn its primary started; this is its reply.
+    SubthreadResult,
+    /// A sub-thread asked its primary for something (`ask_primary`).
+    Ask,
+}
+
+/// Names the thread a message came from, as it was when it was sent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThreadRef {
+    pub id: String,
+    pub title: String,
+    pub kind: InboundKind,
+    /// The chain of automatic turns this message belongs to. Every chain
+    /// starts with a message from the user and has a limited number of
+    /// wake-ups (see [`crate::tools`]).
+    pub chain: String,
 }
 
 impl Message {
@@ -78,7 +121,29 @@ impl Message {
             stop_reason: None,
             usage: None,
             error: None,
+            from_thread: None,
         }
+    }
+
+    /// A user-role message carrying tool results.
+    pub fn tool_results(results: Vec<Part>) -> Self {
+        let mut m = Self::user("");
+        m.parts = results;
+        m
+    }
+
+    /// A message that another thread sent to this one.
+    pub fn from_thread(text: impl Into<String>, from: ThreadRef) -> Self {
+        let mut m = Self::user(text);
+        m.from_thread = Some(from);
+        m
+    }
+
+    pub fn tool_calls(&self) -> impl Iterator<Item = (&str, &str, &serde_json::Value)> {
+        self.parts.iter().filter_map(|p| match p {
+            Part::ToolCall { id, name, input } => Some((id.as_str(), name.as_str(), input)),
+            _ => None,
+        })
     }
 
     /// Concatenated visible text, ignoring thinking.
@@ -106,6 +171,14 @@ pub struct Thread {
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
+    /// The primary thread this sub-thread belongs to. `None` for a primary
+    /// (top-level) thread. Sub-threads can't have sub-threads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    /// One line the thread's model keeps up to date with `set_status`, so
+    /// other threads can see what it is doing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
     pub messages: Vec<Message>,
 }
 
@@ -122,11 +195,30 @@ impl Thread {
             provider: provider.into(),
             model: model.into(),
             system_prompt: None,
+            parent_id: None,
+            status: None,
             messages: Vec::new(),
         }
     }
 
+    pub fn is_primary(&self) -> bool {
+        self.parent_id.is_none()
+    }
+
+    /// The primary thread whose family this thread is in: itself, or its parent.
+    pub fn primary_id(&self) -> &str {
+        self.parent_id.as_deref().unwrap_or(&self.id)
+    }
+
     pub fn summary(&self) -> ThreadSummary {
+        let last_reply = self
+            .messages
+            .iter()
+            .rev()
+            .filter(|m| m.role == Role::Assistant && m.error.is_none())
+            .map(|m| m.text())
+            .find(|t| !t.trim().is_empty())
+            .map(|t| excerpt(&t, 200));
         ThreadSummary {
             id: self.id.clone(),
             title: self.title.clone(),
@@ -134,6 +226,9 @@ impl Thread {
             provider: self.provider.clone(),
             model: self.model.clone(),
             message_count: self.messages.len(),
+            parent_id: self.parent_id.clone(),
+            status: self.status.clone(),
+            last_reply,
         }
     }
 
@@ -153,6 +248,24 @@ pub struct ThreadSummary {
     pub provider: String,
     pub model: String,
     pub message_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// The start of the latest assistant reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_reply: Option<String>,
+}
+
+/// The first `max` characters of `text` on one line, with an ellipsis if cut.
+pub fn excerpt(text: &str, max: usize) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= max {
+        flat
+    } else {
+        let cut: String = flat.chars().take(max).collect();
+        format!("{}…", cut.trim_end())
+    }
 }
 
 /// Title derived from the first user message: its first line, cut at ~48 chars.

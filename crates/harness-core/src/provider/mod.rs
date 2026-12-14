@@ -41,13 +41,25 @@ pub struct ProviderInfo {
     pub api_key_env: Option<String>,
 }
 
+/// A tool the model may call. The harness runs it and sends the result back.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    /// JSON Schema for the tool's input object.
+    pub input_schema: serde_json::Value,
+}
+
 /// What the harness asks a provider for: one assistant turn given the history.
 #[derive(Debug, Clone)]
 pub struct ChatRequest {
     pub model: String,
     pub system: Option<String>,
-    /// Full history, oldest first, ending with the newest user message.
+    /// Full history, oldest first, ending with the newest user message (or
+    /// tool results).
     pub messages: Vec<Message>,
+    /// Tools offered to the model. Empty means none.
+    pub tools: Vec<ToolSpec>,
 }
 
 /// The finished assistant turn, returned as the last event of a stream.
@@ -58,6 +70,8 @@ pub struct Completion {
     pub model: String,
     pub parts: Vec<Part>,
     pub raw: Option<ProviderRaw>,
+    /// `"tool_use"` when the model is waiting for the results of the
+    /// [`Part::ToolCall`]s in `parts`.
     pub stop_reason: Option<String>,
     pub usage: Usage,
     /// If set, the turn did not produce a usable answer (e.g. a refusal). The

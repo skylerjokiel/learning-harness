@@ -14,7 +14,7 @@ use serde_json::{json, Map, Value};
 use super::sse::{SseEvent, SseParser};
 use super::{ChatRequest, Completion, EventStream, ModelInfo, Provider, ProviderInfo, StreamEvent};
 use crate::settings::ProviderSettings;
-use crate::thread::{Message, Part, ProviderRaw, Role, Usage};
+use crate::thread::{InboundKind, Message, Part, ProviderRaw, Role, ThreadRef, Usage};
 use crate::{Error, Result};
 
 pub const PROVIDER_ID: &str = "anthropic";
@@ -250,13 +250,27 @@ pub fn build_body(request: &ChatRequest, fallbacks: bool) -> Value {
     if fallbacks {
         body.insert("fallbacks".into(), json!("default"));
     }
+    if !request.tools.is_empty() {
+        let tools: Vec<Value> = request
+            .tools
+            .iter()
+            .map(|t| {
+                json!({
+                    "name": t.name,
+                    "description": t.description,
+                    "input_schema": t.input_schema,
+                })
+            })
+            .collect();
+        body.insert("tools".into(), Value::Array(tools));
+    }
     body.insert("messages".into(), Value::Array(messages));
     Value::Object(body)
 }
 
 /// Content blocks for one stored message. Claude's own replies are replayed
 /// from their raw blocks (thinking signatures included); anything else, such
-/// as a reply from another provider, is sent as plain text.
+/// as a reply from another provider, is rebuilt from its parts.
 fn message_content(msg: &Message) -> Vec<Value> {
     if let Some(raw) = &msg.raw {
         if raw.provider == PROVIDER_ID {
@@ -265,15 +279,69 @@ fn message_content(msg: &Message) -> Vec<Value> {
             }
         }
     }
-    msg.parts
-        .iter()
-        .filter_map(|p| match p {
-            Part::Text { text } if !text.is_empty() => {
-                Some(json!({ "type": "text", "text": text }))
+    let mut out = Vec::new();
+    // Tool results must open a user turn, ahead of any text.
+    for p in &msg.parts {
+        if let Part::ToolResult {
+            tool_call_id,
+            content,
+            is_error,
+            ..
+        } = p
+        {
+            let mut block = json!({
+                "type": "tool_result",
+                "tool_use_id": tool_call_id,
+                "content": content,
+            });
+            if *is_error {
+                block["is_error"] = json!(true);
             }
-            _ => None,
-        })
-        .collect()
+            out.push(block);
+        }
+    }
+    for p in &msg.parts {
+        match p {
+            Part::Text { text } if !text.is_empty() => {
+                let text = match &msg.from_thread {
+                    Some(from) => inbound_text(from, text),
+                    None => text.clone(),
+                };
+                out.push(json!({ "type": "text", "text": text }));
+            }
+            Part::ToolCall { id, name, input } => out.push(json!({
+                "type": "tool_use",
+                "id": id,
+                "name": name,
+                "input": input,
+            })),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// How a message from another thread reads to the model.
+pub fn inbound_text(from: &ThreadRef, text: &str) -> String {
+    let (title, id) = (&from.title, &from.id);
+    let header = match from.kind {
+        InboundKind::Message => format!(
+            "[Message from the primary thread \"{title}\" (thread_id {id}). It was not \
+             written by your user. To answer, call send_to_primary with that thread_id.]"
+        ),
+        InboundKind::Task => format!(
+            "[Task from your primary thread \"{title}\". You are a sub-thread: do the task \
+             and end with the result. Your final reply goes back to the primary \
+             automatically. Use post_to_log to share progress with the other sub-threads, \
+             read_log to see theirs, and ask_primary if you need anything from outside \
+             this family.]"
+        ),
+        InboundKind::SubthreadResult => {
+            format!("[Your sub-thread \"{title}\" (thread_id {id}) finished a turn. Its reply:]")
+        }
+        InboundKind::Ask => format!("[Your sub-thread \"{title}\" (thread_id {id}) asks:]"),
+    };
+    format!("{header}\n\n{text}")
 }
 
 /// Prepare stored assistant blocks for sending back. After a mid-output
@@ -390,7 +458,12 @@ impl Accumulator {
             "content_block_stop" => {
                 let i = index(&data)?;
                 if i < self.blocks.len() && !self.partial_json[i].is_empty() {
-                    let input = serde_json::from_str(&self.partial_json[i]).unwrap_or(Value::Null);
+                    // Input cut off (e.g. at max_tokens) can't be parsed; keep
+                    // an empty object so the block can still be replayed.
+                    let input = serde_json::from_str::<Value>(&self.partial_json[i])
+                        .ok()
+                        .filter(Value::is_object)
+                        .unwrap_or_else(|| json!({}));
                     self.blocks[i]["input"] = input;
                 }
             }
@@ -452,6 +525,14 @@ impl Accumulator {
                         parts.push(Part::Thinking { text });
                     }
                 }
+                Some("tool_use") => parts.push(Part::ToolCall {
+                    id: b["id"].as_str().unwrap_or("").to_string(),
+                    name: b["name"].as_str().unwrap_or("").to_string(),
+                    input: match &b["input"] {
+                        Value::Object(_) => b["input"].clone(),
+                        _ => json!({}),
+                    },
+                }),
                 _ => {}
             }
         }
@@ -615,6 +696,7 @@ mod tests {
                 Message::user("two"),
                 Message::user("three"),
             ],
+            tools: vec![],
         };
         let body = build_body(&req, true);
         assert_eq!(body["system"], "be brief");
@@ -645,5 +727,86 @@ mod tests {
             message_content(&a),
             vec![json!({"type":"text","text":"answer"})]
         );
+    }
+
+    #[test]
+    fn tool_use_streams_into_a_tool_call() {
+        let mut acc = Accumulator::new("m".into());
+        for d in [
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"list_threads","input":{}}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"thread_id\": "}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"\"abc\"}"}}),
+            json!({"type":"content_block_stop","index":0}),
+            json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_2","name":"list_threads","input":{}}}),
+            json!({"type":"content_block_stop","index":1}),
+            json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}),
+            json!({"type":"message_stop"}),
+        ] {
+            acc.handle(&ev(d)).unwrap();
+        }
+        let c = acc.into_completion();
+        assert_eq!(c.stop_reason.as_deref(), Some("tool_use"));
+        assert_eq!(
+            c.parts,
+            vec![
+                Part::ToolCall {
+                    id: "toolu_1".into(),
+                    name: "list_threads".into(),
+                    input: json!({"thread_id": "abc"}),
+                },
+                Part::ToolCall {
+                    id: "toolu_2".into(),
+                    name: "list_threads".into(),
+                    input: json!({}),
+                },
+            ]
+        );
+        let raw = c.raw.unwrap().content;
+        assert_eq!(raw[0]["input"]["thread_id"], "abc");
+        assert_eq!(raw[1]["input"], json!({}));
+    }
+
+    #[test]
+    fn tool_results_and_inbound_messages_in_the_body() {
+        let results = Message::tool_results(vec![Part::ToolResult {
+            tool_call_id: "toolu_1".into(),
+            name: "send_to_thread".into(),
+            content: "nope".into(),
+            is_error: true,
+        }]);
+        let inbound = Message::from_thread(
+            "hello from B",
+            ThreadRef {
+                id: "b-id".into(),
+                title: "Thread B".into(),
+                kind: InboundKind::Message,
+                chain: "c".into(),
+            },
+        );
+        let req = ChatRequest {
+            model: "m".into(),
+            system: None,
+            messages: vec![results, inbound],
+            tools: crate::tools::tool_specs(true),
+        };
+        let body = build_body(&req, false);
+        let names: Vec<&str> = body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert!(names.contains(&"send_to_primary") && names.contains(&"spawn_subthread"));
+        let msgs = body["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 1, "both fold into one user turn");
+        let content = msgs[0]["content"].as_array().unwrap();
+        assert_eq!(content[0]["type"], "tool_result");
+        assert_eq!(content[0]["is_error"], true);
+        let text = content[1]["text"].as_str().unwrap();
+        assert!(
+            text.contains("primary thread \"Thread B\" (thread_id b-id)"),
+            "{text}"
+        );
+        assert!(text.ends_with("hello from B"));
     }
 }

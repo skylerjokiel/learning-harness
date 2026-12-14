@@ -16,18 +16,23 @@
 //! * [`settings`]: API keys and the default provider/model.
 //! * [`harness`]: the orchestration loop that ties it together: take a user
 //!   message, build a request from the thread's history, stream the reply back
-//!   as [`StreamEvent`]s, and save the result.
+//!   as [`StreamEvent`]s, run any tools the model calls, and save the result.
+//! * [`tools`]: the coordination tools. Primary (top-level) threads see a
+//!   status board of the other primaries, message them, and start
+//!   sub-threads; a primary and its sub-threads share a [`log`].
 
 pub mod error;
 pub mod harness;
+pub mod log;
 pub mod provider;
 pub mod settings;
 pub mod store;
 pub mod thread;
+pub mod tools;
 
 pub use error::{Error, Result};
 pub use harness::Harness;
 pub use provider::{ChatRequest, ModelInfo, Provider, ProviderRegistry, StreamEvent};
 pub use settings::Settings;
 pub use store::ThreadStore;
-pub use thread::{Message, Part, Role, Thread, ThreadSummary};
+pub use thread::{InboundKind, Message, Part, Role, Thread, ThreadRef, ThreadSummary};

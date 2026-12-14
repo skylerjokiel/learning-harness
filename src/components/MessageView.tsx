@@ -1,7 +1,7 @@
 import { memo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import type { Message } from "../types";
+import { isToolResults, type InboundKind, type Message, type Part } from "../types";
 
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
   return (
@@ -30,7 +30,109 @@ export function ThinkingBlock({ text, live = false }: { text: string; live?: boo
   );
 }
 
-export function MessageView({ message }: { message: Message }) {
+type ToolResult = Extract<Part, { type: "tool_result" }>;
+
+interface MessageProps {
+  message: Message;
+  /** Tool results in the thread, by the id of the call they answer. */
+  results: Map<string, ToolResult>;
+  /** Thread titles by id, to name the threads tools point at. */
+  titles: Map<string, string>;
+  onOpenThread: (id: string) => void;
+}
+
+const TOOL_LABELS: Record<string, string> = {
+  list_threads: "Checked the status board",
+  read_thread: "Read",
+  send_to_primary: "Messaged",
+  spawn_subthread: "Started a sub-thread",
+  ask_primary: "Asked the primary thread",
+  post_to_log: "Posted to the log",
+  read_log: "Read the log",
+  set_status: "Set status",
+};
+
+const INBOUND_LABELS: Record<InboundKind, string> = {
+  message: "Message from",
+  task: "Task from",
+  subthread_result: "Result from sub-thread",
+  ask: "Question from sub-thread",
+};
+
+/** The free-text argument worth showing for each tool. */
+const shownText = (call: Extract<Part, { type: "tool_call" }>) => {
+  const i = call.input;
+  const v = i.message ?? i.task ?? i.text ?? i.status;
+  return typeof v === "string" ? v : null;
+};
+
+function ThreadLink({ id, title, onOpen }: { id: string; title: string; onOpen: (id: string) => void }) {
+  return (
+    <button className="link thread-link" onClick={() => onOpen(id)} title="Open this thread">
+      {title}
+    </button>
+  );
+}
+
+function ToolCallView({
+  call,
+  result,
+  titles,
+  onOpenThread,
+}: {
+  call: Extract<Part, { type: "tool_call" }>;
+  result?: ToolResult;
+  titles: Map<string, string>;
+  onOpenThread: (id: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const target = typeof call.input.thread_id === "string" ? call.input.thread_id : null;
+  const message = shownText(call);
+  const spawnedTitle = call.name === "spawn_subthread" && typeof call.input.title === "string" ? call.input.title : null;
+  const status = !result ? "running" : result.is_error ? "error" : "ok";
+  return (
+    <div className={`tool ${status}`}>
+      <div className="tool-head">
+        <span className="tool-icon" aria-hidden>
+          {status === "running" ? "…" : status === "error" ? "!" : "✓"}
+        </span>
+        <span>{TOOL_LABELS[call.name] ?? call.name}</span>
+        {target && (
+          <ThreadLink id={target} title={titles.get(target) ?? "a deleted thread"} onOpen={onOpenThread} />
+        )}
+        {spawnedTitle && <strong>{spawnedTitle}</strong>}
+        <button className="link tool-toggle" onClick={() => setOpen((o) => !o)}>
+          {open ? "Hide details" : "Details"}
+        </button>
+      </div>
+      {message && <div className="tool-message">{message}</div>}
+      {result && (result.is_error || ["send_to_primary", "spawn_subthread", "ask_primary"].includes(call.name)) && (
+        <div className="tool-result">{result.content}</div>
+      )}
+      {open && (
+        <pre className="tool-details">
+          {call.name}({JSON.stringify(call.input, null, 2)})
+          {result ? `\n\n→ ${result.content}` : ""}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+export function MessageView({ message, results, titles, onOpenThread }: MessageProps) {
+  if (isToolResults(message)) return null;
+  const from = message.from_thread;
+  if (from) {
+    return (
+      <div className={`msg inbound ${from.kind}`}>
+        <div className="msg-meta">
+          {INBOUND_LABELS[from.kind] ?? "From"}{" "}
+          <ThreadLink id={from.id} title={titles.get(from.id) ?? from.title} onOpen={onOpenThread} />
+        </div>
+        <div className="inbound-text">{message.parts.map((p) => (p.type === "text" ? p.text : "")).join("")}</div>
+      </div>
+    );
+  }
   const isUser = message.role === "user";
   return (
     <div className={`msg ${message.role} ${message.error ? "failed" : ""}`}>
@@ -49,7 +151,9 @@ export function MessageView({ message }: { message: Message }) {
       {message.parts.map((p, i) =>
         p.type === "thinking" ? (
           <ThinkingBlock key={i} text={p.text} />
-        ) : isUser ? (
+        ) : p.type === "tool_call" ? (
+          <ToolCallView key={i} call={p} result={results.get(p.id)} titles={titles} onOpenThread={onOpenThread} />
+        ) : p.type === "tool_result" ? null : isUser ? (
           <div key={i} className="user-text">
             {p.text}
           </div>

@@ -34,6 +34,25 @@ pub struct Settings {
     /// Claude Haiku 5.5 only, to keep testing cheap.
     #[serde(default = "default_allowed_models")]
     pub allowed_models: Vec<String>,
+    /// Give threads the coordination tools: status board, sub-threads, the
+    /// family log and messages between primaries.
+    #[serde(default = "yes")]
+    pub thread_tools: bool,
+    /// How many times threads may wake each other (start a turn in another
+    /// thread) per message from the user. Past it, messages are still
+    /// delivered but start nothing. 0 turns automatic turns off.
+    #[serde(default = "default_max_wakeups")]
+    pub max_wakeups_per_chain: u32,
+}
+
+fn yes() -> bool {
+    true
+}
+
+pub const DEFAULT_MAX_WAKEUPS: u32 = 5;
+
+fn default_max_wakeups() -> u32 {
+    DEFAULT_MAX_WAKEUPS
 }
 
 fn default_allowed_models() -> Vec<String> {
@@ -48,6 +67,8 @@ impl Default for Settings {
             default_system_prompt: None,
             providers: BTreeMap::new(),
             allowed_models: default_allowed_models(),
+            thread_tools: true,
+            max_wakeups_per_chain: DEFAULT_MAX_WAKEUPS,
         }
     }
 }

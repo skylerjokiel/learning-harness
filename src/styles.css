@@ -126,6 +126,46 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .typing { color: var(--muted); letter-spacing: 2px; animation: pulse 0.8s infinite alternate; }
 @keyframes pulse { from { opacity: 0.3; } to { opacity: 1; } }
 
+/* Tool calls and messages between threads */
+.tool {
+  border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; margin: 6px 0;
+  font-size: 13px; background: var(--panel);
+}
+.tool-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.tool-icon {
+  width: 18px; height: 18px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 700; background: var(--border); color: var(--text);
+}
+.tool.ok .tool-icon { background: var(--accent); color: var(--accent-text); }
+.tool.error .tool-icon { background: var(--danger); color: #fff; }
+.tool-toggle { margin-left: auto; font-size: 12px; }
+.tool-message { margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tool-result { margin-top: 4px; font-size: 12px; color: var(--muted); }
+.tool.error .tool-result { color: var(--danger); }
+.tool-details {
+  margin: 8px 0 0; padding: 8px 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+  font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.thread-link { font-weight: 600; }
+.msg.inbound.subthread_result, .msg.inbound.ask { border-left-color: var(--muted); }
+
+/* Sub-threads, status and the family log */
+.thread-item.sub { margin-left: 16px; }
+.sub-mark { color: var(--muted); margin-right: 4px; }
+.thread-status { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-style: italic; }
+.chat-title { min-width: 0; }
+.chat-sub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.log-panel {
+  max-height: 32%; overflow-y: auto; padding: 8px 20px; border-bottom: 1px solid var(--border);
+  background: var(--panel); font-size: 12.5px; display: flex; flex-direction: column; gap: 4px;
+}
+.log-entry { display: flex; gap: 8px; align-items: baseline; }
+.log-seq, .log-time, .log-kind { color: var(--muted); flex-shrink: 0; }
+.log-entry .thread-link { flex-shrink: 0; }
+.log-text { overflow-wrap: anywhere; }
+.msg.inbound { border-left: 3px solid var(--accent); padding: 6px 12px; background: var(--panel); border-radius: 0 10px 10px 0; }
+.inbound-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+
 .thinking { margin-bottom: 6px; }
 .thinking-toggle { border: none; background: none; padding: 0; color: var(--muted); font-size: 12px; }
 .thinking-body {

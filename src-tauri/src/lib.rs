@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use harness_core::harness::ChatEvent;
+use harness_core::log::LogEntry;
 use harness_core::provider::ProviderInfo;
 use harness_core::{Harness, ProviderRegistry, Settings, Thread, ThreadSummary};
 use serde::Serialize;
@@ -57,6 +58,11 @@ fn list_threads(harness: HarnessState<'_>) -> CmdResult<Vec<ThreadSummary>> {
 #[tauri::command]
 fn get_thread(harness: HarnessState<'_>, id: String) -> CmdResult<Thread> {
     harness.get_thread(&id).map_err(err)
+}
+
+#[tauri::command]
+fn get_log(harness: HarnessState<'_>, primary_id: String) -> CmdResult<Vec<LogEntry>> {
+    harness.get_log(&primary_id).map_err(err)
 }
 
 #[tauri::command]
@@ -138,6 +144,7 @@ pub fn run() {
             update_settings,
             list_threads,
             get_thread,
+            get_log,
             create_thread,
             delete_thread,
             rename_thread,
