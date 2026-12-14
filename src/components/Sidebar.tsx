@@ -25,6 +25,16 @@ export function Sidebar(p: Props) {
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
 
+  // Primaries in order, each followed by its sub-threads.
+  const subCount = new Map<string, number>();
+  for (const t of p.threads) if (t.parent_id) subCount.set(t.parent_id, (subCount.get(t.parent_id) ?? 0) + 1);
+  const ordered = p.threads
+    .filter((t) => !t.parent_id)
+    .flatMap((t) => [
+      { t, sub: false },
+      ...p.threads.filter((s) => s.parent_id === t.id).map((s) => ({ t: s, sub: true })),
+    ]);
+
   const commit = (id: string) => {
     p.onRename(id, draft);
     setEditing(null);
@@ -40,10 +50,10 @@ export function Sidebar(p: Props) {
       </div>
       <nav className="thread-list">
         {p.threads.length === 0 && <p className="muted pad">No threads yet.</p>}
-        {p.threads.map((t) => (
+        {ordered.map(({ t, sub }) => (
           <div
             key={t.id}
-            className={`thread-item ${t.id === p.activeId ? "active" : ""}`}
+            className={`thread-item ${sub ? "sub" : ""} ${t.id === p.activeId ? "active" : ""}`}
             onClick={() => p.onSelect(t.id)}
           >
             {editing === t.id ? (
@@ -62,12 +72,24 @@ export function Sidebar(p: Props) {
             ) : (
               <>
                 <div className="thread-title">
-                  {p.busy.has(t.id) && <span className="dot" title="Generating" />}
+                  {p.busy.has(t.id) && <span className="dot" title="Working" />}
+                  {sub && (
+                    <span className="sub-mark" aria-hidden>
+                      ↳
+                    </span>
+                  )}
                   {t.title}
                 </div>
-                <div className="thread-meta">
-                  {ago(t.updated_at)} · {t.message_count} msg
-                </div>
+                {t.status ? (
+                  <div className="thread-status" title={t.status}>
+                    {t.status}
+                  </div>
+                ) : (
+                  <div className="thread-meta">
+                    {ago(t.updated_at)} · {t.message_count} msg
+                    {!sub && subCount.get(t.id) ? ` · ${subCount.get(t.id)} sub` : ""}
+                  </div>
+                )}
                 <div className="thread-actions">
                   <button
                     className="icon"
@@ -85,7 +107,9 @@ export function Sidebar(p: Props) {
                     title="Delete"
                     onClick={(e) => {
                       e.stopPropagation();
-                      if (confirm(`Delete "${t.title}"?`)) p.onDelete(t.id);
+                      const n = subCount.get(t.id) ?? 0;
+                      const extra = n ? ` and its ${n} sub-thread${n > 1 ? "s" : ""}` : "";
+                      if (confirm(`Delete "${t.title}"${extra}?`)) p.onDelete(t.id);
                     }}
                   >
                     ✕

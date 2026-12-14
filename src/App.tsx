@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
-import type { ChatEvent, ProviderStatus, Settings, Thread, ThreadSummary } from "./types";
+import type { ChatEvent, LogEntry, ProviderStatus, Settings, Thread, ThreadSummary } from "./types";
 import { Sidebar } from "./components/Sidebar";
 import { ChatView, type LiveReply } from "./components/ChatView";
 import { SettingsDialog } from "./components/SettingsDialog";
@@ -14,6 +14,8 @@ export default function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** The shared log of the active thread's family. */
+  const [log, setLog] = useState<LogEntry[]>([]);
 
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
@@ -44,9 +46,42 @@ export default function App() {
     api.getThread(activeId).then(setActive).catch(report);
   }, [activeId, report]);
 
+  // The family log of the active thread (a primary and its sub-threads).
+  const familyId = active ? (active.parent_id ?? active.id) : null;
+  const familyRef = useRef(familyId);
+  familyRef.current = familyId;
+  useEffect(() => {
+    setLog([]);
+    if (familyId) api.getLog(familyId).then(setLog).catch(report);
+  }, [familyId, report]);
+
   // Streaming events from the core.
   useEffect(() => {
     return api.onChatEvent((e: ChatEvent) => {
+      if (e.type === "log_appended") {
+        if (e.primary_id === familyRef.current)
+          setLog((l) => (l.some((x) => x.seq === e.entry.seq) ? l : [...l, e.entry]));
+        if (e.entry.kind === "status" || e.entry.kind === "spawned") refreshThreads();
+        return;
+      }
+      if (e.type === "message_added") {
+        if (e.thread_id === activeIdRef.current) {
+          setActive((t) =>
+            t && t.id === e.thread_id && !t.messages.some((m) => m.id === e.message.id)
+              ? { ...t, messages: [...t.messages, e.message] }
+              : t,
+          );
+        }
+        // A reply that called tools is now saved; the next model call streams
+        // into a fresh live reply.
+        setLive((l) =>
+          l[e.thread_id] && e.message.id === l[e.thread_id].messageId
+            ? { ...l, [e.thread_id]: { ...l[e.thread_id], text: "", thinking: "", notices: [] } }
+            : l,
+        );
+        refreshThreads();
+        return;
+      }
       if (e.type === "finished") {
         setLive((l) => {
           const { [e.thread_id]: _, ...rest } = l;
@@ -167,6 +202,9 @@ export default function App() {
         )}
         <ChatView
           thread={active}
+          threads={threads}
+          log={log}
+          onOpenThread={setActiveId}
           providers={providers}
           settings={settings}
           live={active ? live[active.id] : undefined}

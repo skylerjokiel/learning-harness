@@ -2,7 +2,23 @@
 
 export type Role = "user" | "assistant";
 
-export type Part = { type: "text"; text: string } | { type: "thinking"; text: string };
+export type Part =
+  | { type: "text"; text: string }
+  | { type: "thinking"; text: string }
+  | { type: "tool_call"; id: string; name: string; input: Record<string, unknown> }
+  | { type: "tool_result"; tool_call_id: string; name: string; content: string; is_error?: boolean };
+
+/** Why another thread put a message in this one. */
+export type InboundKind = "message" | "task" | "subthread_result" | "ask";
+
+/** The thread a message came from, as it was when it was sent. */
+export interface ThreadRef {
+  id: string;
+  title: string;
+  kind: InboundKind;
+  /** The chain of automatic turns the message belongs to. */
+  chain: string;
+}
 
 export interface Usage {
   input_tokens: number;
@@ -19,7 +35,13 @@ export interface Message {
   stop_reason?: string;
   usage?: Usage;
   error?: string;
+  /** Set on a message another thread sent here. */
+  from_thread?: ThreadRef;
 }
+
+/** Parts of the message, if it carries only tool results. */
+export const isToolResults = (m: Message) =>
+  m.role === "user" && m.parts.length > 0 && m.parts.every((p) => p.type === "tool_result");
 
 export interface Thread {
   id: string;
@@ -29,6 +51,10 @@ export interface Thread {
   provider: string;
   model: string;
   system_prompt?: string;
+  /** Set on a sub-thread: the primary thread it belongs to. */
+  parent_id?: string;
+  /** One line the thread's model keeps up to date. */
+  status?: string;
   messages: Message[];
 }
 
@@ -39,6 +65,22 @@ export interface ThreadSummary {
   provider: string;
   model: string;
   message_count: number;
+  parent_id?: string;
+  status?: string;
+  /** Start of the latest assistant reply. */
+  last_reply?: string;
+}
+
+export type LogKind = "post" | "spawned" | "result" | "ask" | "status";
+
+/** An entry in the log a primary thread shares with its sub-threads. */
+export interface LogEntry {
+  seq: number;
+  at: string;
+  thread_id: string;
+  thread_title: string;
+  kind: LogKind;
+  text: string;
 }
 
 export interface ModelInfo {
@@ -68,6 +110,10 @@ export interface Settings {
   providers: Record<string, ProviderSettings>;
   /** Models that may be called. Empty means all. */
   allowed_models: string[];
+  /** Give threads the coordination tools (status board, sub-threads, log). */
+  thread_tools: boolean;
+  /** How many times threads may wake each other per message from the user. */
+  max_wakeups_per_chain: number;
 }
 
 export const isAllowed = (s: Settings | null, model: string) =>
@@ -78,4 +124,6 @@ export type ChatEvent =
   | { type: "text_delta"; thread_id: string; message_id: string; text: string }
   | { type: "thinking_delta"; thread_id: string; message_id: string; text: string }
   | { type: "notice"; thread_id: string; message_id: string; message: string }
+  | { type: "message_added"; thread_id: string; message: Message }
+  | { type: "log_appended"; primary_id: string; entry: LogEntry }
   | { type: "finished"; thread_id: string; message: Message };

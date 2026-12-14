@@ -1,7 +1,22 @@
 // In-memory stand-in for the Rust core, used only when the UI runs in a plain
-// browser. It fakes a streamed reply so the chat flow can be exercised.
+// browser. It fakes streamed replies so the chat flow can be exercised,
+// including threads working together. In a primary thread, mention
+// "sub-thread" and the mock "model" starts two sub-threads that post to the
+// family log and report back; mention another primary's title and it sends
+// that thread a message.
 
-import { isAllowed, type ChatEvent, type Message, type ProviderStatus, type Settings, type Thread } from "./types";
+import {
+  isAllowed,
+  type ChatEvent,
+  type Message,
+  type InboundKind,
+  type LogEntry,
+  type LogKind,
+  type Part,
+  type ProviderStatus,
+  type Settings,
+  type Thread,
+} from "./types";
 
 const providers: ProviderStatus[] = [
   {
@@ -24,7 +39,14 @@ let settings: Settings = {
   default_model: "claude-haiku-5-5",
   providers: {},
   allowed_models: ["claude-haiku-5-5"],
+  thread_tools: true,
+  max_wakeups_per_chain: 5,
 };
+
+const inbox = new Map<string, Message[]>();
+const logs = new Map<string, LogEntry[]>();
+/** Wake-ups used, by chain. */
+const chains = new Map<string, number>();
 
 const threads = new Map<string, Thread>();
 const listeners = new Set<(e: ChatEvent) => void>();
@@ -45,52 +67,257 @@ function touch(t: Thread): Thread {
   return structuredClone(t);
 }
 
-function fakeReply(thread: Thread, prompt: string) {
+/** Stream `thinking` then `text` as one assistant reply; calls `done` with the message. */
+function streamReply(
+  thread: Thread,
+  thinking: string,
+  text: string,
+  extra: Part[],
+  done: (msg: Message, stopped: boolean) => void,
+) {
   const messageId = uid();
-  const thinking = "The user is trying the harness in a browser, so this reply is canned.";
-  const answer =
-    `This is the **browser mock** of the Rust core, so no model was called.\n\n` +
-    `Run \`npm run tauri dev\` to talk to ${thread.model} for real. You said:\n\n> ${prompt}`;
   emit({ type: "started", thread_id: thread.id, message_id: messageId, model: thread.model });
   const chunks = [
-    ...thinking.match(/.{1,12}/g)!.map((t) => ({ kind: "thinking" as const, t })),
-    ...answer.match(/[\s\S]{1,6}/g)!.map((t) => ({ kind: "text" as const, t })),
+    ...(thinking.match(/.{1,12}/g) ?? []).map((t) => ({ kind: "thinking" as const, t })),
+    ...(text.match(/[\s\S]{1,6}/g) ?? []).map((t) => ({ kind: "text" as const, t })),
   ];
   let i = 0;
-  let text = "";
+  let sent = "";
   const finish = (error?: string) => {
     clearInterval(timer);
-    running.delete(thread.id);
+    const parts: Part[] = [{ type: "thinking", text: thinking }];
+    if (error ? sent : text) parts.push({ type: "text", text: error ? sent : text });
+    if (!error) parts.push(...extra);
     const msg: Message = {
       id: messageId,
       role: "assistant",
-      parts: [
-        { type: "thinking", text: thinking },
-        { type: "text", text: error ? text : answer },
-      ],
+      parts,
       created_at: now(),
       provider: thread.provider,
       model: thread.model,
-      stop_reason: error ? undefined : "end_turn",
+      stop_reason: error ? undefined : extra.length ? "tool_use" : "end_turn",
       usage: error ? undefined : { input_tokens: 42, output_tokens: 64 },
       error,
     };
-    thread.messages.push(msg);
-    touch(thread);
-    emit({ type: "finished", thread_id: thread.id, message: msg });
+    done(msg, !!error);
   };
   const timer = setInterval(() => {
     const c = chunks[i++];
     if (!c) return finish();
-    if (c.kind === "text") text += c.t;
+    if (c.kind === "text") sent += c.t;
     emit({
       type: c.kind === "text" ? "text_delta" : "thinking_delta",
       thread_id: thread.id,
       message_id: messageId,
       text: c.t,
     });
-  }, 25);
+  }, 20);
   running.set(thread.id, () => finish("Stopped."));
+}
+
+const family = (t: Thread) => t.parent_id ?? t.id;
+const textOf = (m?: Message) => m?.parts.map((p) => (p.type === "text" ? p.text : "")).join("") ?? "";
+
+function log(primaryId: string, by: Thread, kind: LogKind, text: string) {
+  const list = logs.get(primaryId) ?? [];
+  const entry: LogEntry = {
+    seq: list.length + 1,
+    at: now(),
+    thread_id: by.id,
+    thread_title: by.title,
+    kind,
+    text,
+  };
+  logs.set(primaryId, [...list, entry]);
+  emit({ type: "log_appended", primary_id: primaryId, entry });
+}
+
+function inbound(from: Thread, kind: InboundKind, chain: string, text: string): Message {
+  return {
+    id: uid(),
+    role: "user",
+    parts: [{ type: "text", text }],
+    created_at: now(),
+    from_thread: { id: from.id, title: from.title, kind, chain },
+  };
+}
+
+/** The other primary thread a user message names by title, if any. */
+function mentionedPrimary(thread: Thread, text: string): Thread | undefined {
+  const lower = text.toLowerCase();
+  return [...threads.values()].find(
+    (t) =>
+      !t.parent_id &&
+      t.id !== thread.id &&
+      t.title !== "New thread" &&
+      t.title.length >= 3 &&
+      lower.includes(t.title.toLowerCase()),
+  );
+}
+
+function endTurn(thread: Thread, last: Message, chain: string, byUser: boolean) {
+  running.delete(thread.id);
+  thread.messages.push(last);
+  touch(thread);
+  emit({ type: "finished", thread_id: thread.id, message: last });
+  // A sub-thread reports back to its primary.
+  const parent = thread.parent_id && threads.get(thread.parent_id);
+  const text = last.error ? `(the turn failed: ${last.error})` : textOf(last);
+  if (parent && text) {
+    log(parent.id, thread, "result", text);
+    if (!byUser) deliver(parent, [inbound(thread, "subthread_result", chain, text)]);
+  }
+  const pending = inbox.get(thread.id);
+  inbox.delete(thread.id);
+  if (pending?.length) deliver(thread, pending);
+}
+
+/** Like the core's deliver(): append and wake the thread if the chain allows, or queue if busy. */
+function deliver(target: Thread, messages: Message[]): string {
+  const chain = messages[messages.length - 1].from_thread!.chain;
+  if (running.has(target.id)) {
+    inbox.set(target.id, [...(inbox.get(target.id) ?? []), ...messages]);
+    return "That thread is busy; it gets the message when its current turn ends.";
+  }
+  for (const m of messages) {
+    target.messages.push(m);
+    emit({ type: "message_added", thread_id: target.id, message: m });
+  }
+  touch(target);
+  const used = chains.get(chain) ?? 0;
+  if (used >= settings.max_wakeups_per_chain)
+    return `It was not woken: this chain of automatic turns used its limit of ${settings.max_wakeups_per_chain} wake-ups. It will see the message the next time the user writes there.`;
+  chains.set(chain, used + 1);
+  running.set(target.id, () => {});
+  setTimeout(() => mockTurn(target, chain, false), 150);
+  return "It is working on it now.";
+}
+
+type Call = { name: string; input: Record<string, unknown> };
+
+/** Run one mock tool call, like the core's run_tool. */
+function runTool(thread: Thread, chain: string, call: Call): string {
+  const i = call.input as Record<string, string>;
+  switch (call.name) {
+    case "set_status":
+      thread.status = i.status;
+      log(family(thread), thread, "status", i.status);
+      return "Status updated.";
+    case "post_to_log":
+      log(family(thread), thread, "post", i.text);
+      return `Posted as entry ${logs.get(family(thread))!.length}.`;
+    case "spawn_subthread": {
+      const sub: Thread = {
+        id: uid(),
+        title: i.title,
+        created_at: now(),
+        updated_at: now(),
+        provider: thread.provider,
+        model: thread.model,
+        system_prompt: thread.system_prompt,
+        parent_id: thread.id,
+        messages: [],
+      };
+      threads.set(sub.id, sub);
+      log(thread.id, thread, "spawned", `Started "${sub.title}": ${i.task}`);
+      const status = deliver(sub, [inbound(thread, "task", chain, i.task)]);
+      return `Started sub-thread "${sub.title}" (thread_id ${sub.id}). ${status}`;
+    }
+    case "send_to_primary": {
+      const target = get(i.thread_id);
+      return `Delivered to "${target.title}". ${deliver(target, [inbound(thread, "message", chain, i.message)])}`;
+    }
+    default:
+      return `${call.name} is not available in this thread`;
+  }
+}
+
+/** One tool round: a reply that makes `calls`, their results, then a closing reply. */
+function toolRound(thread: Thread, chain: string, byUser: boolean, calls: Call[], thinking: string, closing: string) {
+  const parts: Part[] = calls.map((c) => ({ type: "tool_call", id: `toolu_${uid().slice(0, 8)}`, ...c }));
+  streamReply(thread, thinking, "", parts, (msg, stopped) => {
+    if (stopped) return endTurn(thread, msg, chain, byUser);
+    thread.messages.push(msg);
+    emit({ type: "message_added", thread_id: thread.id, message: msg });
+    const results: Message = {
+      id: uid(),
+      role: "user",
+      parts: parts.map((p) => {
+        const call = p as Extract<Part, { type: "tool_call" }>;
+        return { type: "tool_result", tool_call_id: call.id, name: call.name, content: runTool(thread, chain, call) };
+      }),
+      created_at: now(),
+    };
+    thread.messages.push(results);
+    emit({ type: "message_added", thread_id: thread.id, message: results });
+    streamReply(thread, "", closing, [], (final) => endTurn(thread, final, chain, byUser));
+  });
+}
+
+/** The mock "model": decides a reply from the last message in the thread. */
+function mockTurn(thread: Thread, chain: string, byUser: boolean) {
+  const last = thread.messages[thread.messages.length - 1];
+  const text = textOf(last);
+  const from = last?.from_thread;
+  const done = (thinking: string, reply: string) =>
+    streamReply(thread, thinking, reply, [], (msg) => endTurn(thread, msg, chain, byUser));
+
+  if (from?.kind === "task") {
+    return toolRound(
+      thread,
+      chain,
+      byUser,
+      [{ name: "post_to_log", input: { text: `Picked up the task; working on it.` } }],
+      "I have a task from my primary thread. I'll note it in the log first.",
+      `Done. This is the browser mock, so the result is canned; in the real app ${thread.model} would work on: "${text}"`,
+    );
+  }
+  if (from?.kind === "subthread_result") return done(`"${from.title}" reported back.`, `**${from.title}** finished:\n\n> ${text}`);
+  if (from?.kind === "ask") return done(`"${from.title}" has a question.`, `**${from.title}** asked: "${text}". Noted.`);
+  if (from?.kind === "message") {
+    if (text.startsWith("Answer from")) return done("A reply to my message.", `**${from.title}** replied:\n\n> ${text}`);
+    const sender = threads.get(from.id);
+    if (sender)
+      return toolRound(
+        thread,
+        chain,
+        byUser,
+        [{ name: "send_to_primary", input: { thread_id: sender.id, message: `Answer from "${thread.title}" (canned by the browser mock).` } }],
+        `"${from.title}" asked me something. I'll answer it.`,
+        `Answered **${from.title}**.`,
+      );
+  }
+  const target = settings.thread_tools && !thread.parent_id ? mentionedPrimary(thread, text) : undefined;
+  if (target) {
+    return toolRound(
+      thread,
+      chain,
+      byUser,
+      [{ name: "send_to_primary", input: { thread_id: target.id, message: text } }],
+      `The user wants me to check with "${target.title}".`,
+      `I've sent your question to **${target.title}**. Its answer will show up here.`,
+    );
+  }
+  if (settings.thread_tools && !thread.parent_id && /sub-?threads?/i.test(text)) {
+    return toolRound(
+      thread,
+      chain,
+      byUser,
+      [
+        { name: "set_status", input: { status: "Waiting on 2 sub-threads" } },
+        { name: "spawn_subthread", input: { title: "Research: options", task: `List the options for: ${text}` } },
+        { name: "spawn_subthread", input: { title: "Research: risks", task: `List the risks of: ${text}` } },
+      ],
+      "This splits into two independent questions. I'll start a sub-thread for each.",
+      "I started two sub-threads. Their results will arrive here, and you can follow along in the **Log**.",
+    );
+  }
+  done(
+    "The user is trying the harness in a browser, so this reply is canned.",
+    `This is the **browser mock** of the Rust core, so no model was called.\n\n` +
+      `Run \`npm run tauri dev\` to talk to ${thread.model} for real. In a primary thread, mention ` +
+      `"sub-threads" to see it start two, or another thread's title to message it. You said:\n\n> ${text}`,
+  );
 }
 
 export const mockBackend = {
@@ -117,10 +344,15 @@ export const mockBackend = {
               provider: t.provider,
               model: t.model,
               message_count: t.messages.length,
+              parent_id: t.parent_id,
+              status: t.status,
+              last_reply: textOf([...t.messages].reverse().find((m) => m.role === "assistant" && textOf(m))),
             })),
         );
       case "get_thread":
         return r(get(args.id));
+      case "get_log":
+        return r(logs.get(args.primaryId) ?? []);
       case "create_thread": {
         const t: Thread = {
           id: uid(),
@@ -136,8 +368,13 @@ export const mockBackend = {
         return r(t);
       }
       case "delete_thread":
-        running.get(args.id)?.();
-        threads.delete(args.id);
+        for (const t of [...threads.values()].filter((t) => t.id === args.id || t.parent_id === args.id)) {
+          running.get(t.id)?.();
+          running.delete(t.id);
+          inbox.delete(t.id);
+          threads.delete(t.id);
+        }
+        logs.delete(args.id);
         return r(undefined);
       case "rename_thread": {
         const t = get(args.id);
@@ -164,7 +401,8 @@ export const mockBackend = {
         if (t.messages.length === 0 && t.title === "New thread") t.title = text.split("\n")[0].slice(0, 48);
         t.messages.push({ id: uid(), role: "user", parts: [{ type: "text", text }], created_at: now() });
         const snapshot = touch(t);
-        setTimeout(() => fakeReply(t, text), 50);
+        running.set(t.id, () => {});
+        setTimeout(() => mockTurn(t, uid(), true), 50);
         return r(snapshot);
       }
       case "stop_generation": {

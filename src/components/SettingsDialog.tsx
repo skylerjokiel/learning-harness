@@ -92,6 +92,35 @@ export function SettingsDialog({ settings, providers, onClose, onSave }: Props) 
           </p>
         </fieldset>
 
+        <fieldset>
+          <legend>Threads working together</legend>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={draft.thread_tools}
+              onChange={(e) => setDraft({ ...draft, thread_tools: e.target.checked })}
+            />
+            Give threads the status board, sub-threads and the shared log
+          </label>
+          <label>
+            Automatic wake-ups per message you send
+            <input
+              type="number"
+              min={0}
+              max={50}
+              value={draft.max_wakeups_per_chain}
+              disabled={!draft.thread_tools}
+              onChange={(e) =>
+                setDraft({ ...draft, max_wakeups_per_chain: Math.max(0, Math.floor(Number(e.target.value) || 0)) })
+              }
+            />
+          </label>
+          <p className="muted small">
+            Each time a thread starts a turn in another thread (a sub-thread's task, a report back, a message between
+            primaries) it uses one. When they run out, messages are still delivered but nothing else starts.
+          </p>
+        </fieldset>
+
         <label>
           Default system prompt
           <textarea

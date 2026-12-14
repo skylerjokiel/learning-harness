@@ -15,6 +15,9 @@ models, ...) can be added without touching the rest of the app.
 - Stop a reply mid-stream; failed or stopped replies are kept on screen but
   not sent back to the model
 - Threads saved as readable JSON files you can inspect
+- Threads working together (see below): a status board of the other primary
+  threads, sub-threads a primary can start, a shared log per family, and a
+  cap on automatic wake-ups so threads can't run away talking to each other
 
 ## Run it
 
@@ -46,7 +49,10 @@ crates/harness-core/   the harness, no GUI code
   src/harness.rs         the turn loop: history -> request -> stream -> save
   src/store.rs           one JSON file per thread
   src/settings.rs        API keys, default model, default system prompt
+  src/tools.rs           the thread tools (status board, sub-threads, log)
+  src/log.rs             the shared log, one JSONL file per family
   tests/harness_e2e.rs   end-to-end tests against a fake local API
+  tests/thread_messaging.rs  sub-threads, family boundaries, the wake-up cap
 src-tauri/             Tauri app: commands that call harness-core, and a
                        `chat-event` event that streams replies to the window
 src/                   React UI (sidebar, chat view, composer, settings)
@@ -67,6 +73,33 @@ Messages store provider-neutral `parts` for display plus the provider's
 `raw` content. Claude's own replies are replayed from `raw`, so thinking
 blocks and their signatures go back unchanged, as the API requires. A reply
 from a different provider is replayed as plain text.
+
+### Threads working together
+
+Threads come in two kinds. A **primary** thread is one you start. A
+**sub-thread** is one a primary starts for a piece of its work; it shows
+indented under its primary. A primary and its sub-threads are a **family**.
+
+| Tool | Who has it | What it does |
+|---|---|---|
+| `list_threads` | primaries | Status board: every other primary's title, status and last reply, plus its own sub-threads |
+| `read_thread` | primaries | Read the recent messages of another primary or of its own sub-thread |
+| `send_to_primary` | primaries | Send a message to another primary |
+| `spawn_subthread` | primaries | Start a sub-thread with a task; its reply comes back to the primary |
+| `ask_primary` | sub-threads | Ask its own primary (for example, to contact another primary) |
+| `post_to_log`, `read_log` | both | Write to and read the family's shared log |
+| `set_status` | both | Set the one-line status the board shows |
+
+Sub-threads can't start sub-threads, and they can't see or reach anything
+outside their family; to talk to another primary they ask their own.
+
+A thread that is busy gets its messages when its turn ends. Every time one
+thread starts a turn in another (a sub-thread's task, a report back, a
+message between primaries) it uses one **wake-up**. Each message you send
+starts a fresh budget of `max_wakeups_per_chain` (5 by default, set in
+Settings). When it runs out, messages are still delivered but nothing else
+starts, and the sender is told so. Set it to 0 to stop all automatic turns,
+or turn the thread tools off entirely.
 
 ### Claude request settings
 

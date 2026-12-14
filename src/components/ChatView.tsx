@@ -1,5 +1,13 @@
-import { useEffect, useRef, useState } from "react";
-import { isAllowed, type ProviderStatus, type Settings, type Thread } from "../types";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  isAllowed,
+  type LogEntry,
+  type Part,
+  type ProviderStatus,
+  type Settings,
+  type Thread,
+  type ThreadSummary,
+} from "../types";
 import { MessageView, Markdown, ThinkingBlock } from "./MessageView";
 import { Composer } from "./Composer";
 
@@ -14,6 +22,10 @@ export interface LiveReply {
 
 interface Props {
   thread: Thread | null;
+  threads: ThreadSummary[];
+  /** The shared log of this thread's family. */
+  log: LogEntry[];
+  onOpenThread: (id: string) => void;
   providers: ProviderStatus[];
   settings: Settings | null;
   live?: LiveReply;
@@ -23,9 +35,32 @@ interface Props {
   onSystemPrompt: (prompt: string | null) => void;
 }
 
-export function ChatView({ thread, providers, settings, live, onSend, onStop, onModelChange, onSystemPrompt }: Props) {
+export function ChatView({
+  thread,
+  threads,
+  log,
+  onOpenThread,
+  providers,
+  settings,
+  live,
+  onSend,
+  onStop,
+  onModelChange,
+  onSystemPrompt,
+}: Props) {
   const scroller = useRef<HTMLDivElement>(null);
+
+  // Tool results are shown with the call they answer, not as messages.
+  const results = useMemo(() => {
+    const map = new Map<string, Extract<Part, { type: "tool_result" }>>();
+    for (const m of thread?.messages ?? [])
+      for (const p of m.parts) if (p.type === "tool_result") map.set(p.tool_call_id, p);
+    return map;
+  }, [thread?.messages]);
+  const titles = useMemo(() => new Map(threads.map((t) => [t.id, t.title])), [threads]);
+  const status = threads.find((t) => t.id === thread?.id)?.status;
   const [showSystem, setShowSystem] = useState(false);
+  const [showLog, setShowLog] = useState(false);
   const [systemDraft, setSystemDraft] = useState("");
 
   useEffect(() => {
@@ -57,8 +92,27 @@ export function ChatView({ thread, providers, settings, live, onSend, onStop, on
   return (
     <div className="chat">
       <header className="chat-head">
-        <h2 title={thread.title}>{thread.title}</h2>
+        <div className="chat-title">
+          <h2 title={thread.title}>{thread.title}</h2>
+          {thread.parent_id ? (
+            <div className="chat-sub">
+              Sub-thread of{" "}
+              <button className="link thread-link" onClick={() => onOpenThread(thread.parent_id!)}>
+                {titles.get(thread.parent_id) ?? "a deleted thread"}
+              </button>
+            </div>
+          ) : (
+            status && <div className="chat-sub">{status}</div>
+          )}
+        </div>
         <div className="chat-controls">
+          <button
+            className={`ghost ${showLog ? "on" : ""}`}
+            onClick={() => setShowLog((s) => !s)}
+            title="The log this thread shares with its primary and sub-threads"
+          >
+            Log{log.length ? ` (${log.length})` : ""}
+          </button>
           <select
             value={modelValue}
             disabled={!!live}
@@ -125,6 +179,8 @@ export function ChatView({ thread, providers, settings, live, onSend, onStop, on
         </div>
       )}
 
+      {showLog && <LogPanel log={log} onOpenThread={onOpenThread} />}
+
       <div
         className="messages"
         ref={scroller}
@@ -135,7 +191,7 @@ export function ChatView({ thread, providers, settings, live, onSend, onStop, on
       >
         {thread.messages.length === 0 && !live && <p className="muted center">Send a message to begin.</p>}
         {thread.messages.map((m) => (
-          <MessageView key={m.id} message={m} />
+          <MessageView key={m.id} message={m} results={results} titles={titles} onOpenThread={onOpenThread} />
         ))}
         {live && (
           <div className="msg assistant">
@@ -152,6 +208,42 @@ export function ChatView({ thread, providers, settings, live, onSend, onStop, on
       </div>
 
       <Composer busy={!!live} onSend={onSend} onStop={onStop} />
+    </div>
+  );
+}
+
+const LOG_LABELS: Record<LogEntry["kind"], string> = {
+  post: "posted",
+  spawned: "started a sub-thread",
+  result: "finished",
+  ask: "asked its primary",
+  status: "set status",
+};
+
+function LogPanel({ log, onOpenThread }: { log: LogEntry[]; onOpenThread: (id: string) => void }) {
+  const end = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: "nearest" });
+  }, [log.length]);
+  return (
+    <div className="log-panel">
+      {log.length === 0 && (
+        <p className="muted small">
+          Nothing yet. This thread, its primary and its sub-threads write here as they work.
+        </p>
+      )}
+      {log.map((e) => (
+        <div key={e.seq} className={`log-entry ${e.kind}`}>
+          <span className="log-seq">#{e.seq}</span>
+          <span className="log-time">{new Date(e.at).toLocaleTimeString()}</span>
+          <button className="link thread-link" onClick={() => onOpenThread(e.thread_id)}>
+            {e.thread_title}
+          </button>
+          <span className="log-kind">{LOG_LABELS[e.kind]}</span>
+          <span className="log-text">{e.text}</span>
+        </div>
+      ))}
+      <div ref={end} />
     </div>
   );
 }

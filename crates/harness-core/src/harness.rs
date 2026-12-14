@@ -3,6 +3,9 @@
 //! A turn goes: user text -> append to thread -> build a [`ChatRequest`] from
 //! the thread's history -> stream from the thread's provider -> forward each
 //! delta as a [`ChatEvent`] -> append the finished assistant message -> save.
+//! If the reply asks for tools, the harness runs them, saves the reply and the
+//! results together, and asks the model again, up to [`MAX_TOOL_ROUNDS`]
+//! times. The tools themselves live in [`crate::tools`].
 //!
 //! The harness is UI-agnostic: it reports progress through a callback, which
 //! the Tauri app turns into window events.
@@ -18,10 +21,12 @@ use tokio::sync::{Mutex as AsyncMutex, RwLock};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::log::{LogEntry, LogKind, LogStore};
 use crate::provider::{ChatRequest, Completion, ProviderInfo, ProviderRegistry, StreamEvent};
 use crate::settings::Settings;
 use crate::store::ThreadStore;
 use crate::thread::{title_from, Message, Part, Role, Thread, ThreadSummary, DEFAULT_TITLE};
+use crate::tools::{tool_specs, CallContext};
 use crate::{Error, Result};
 
 /// Progress of an assistant turn, for the UI.
@@ -49,14 +54,24 @@ pub enum ChatEvent {
         message_id: String,
         message: String,
     },
+    /// A message was saved to the thread while a turn runs: an assistant reply
+    /// that called tools, the tools' results, or a message from another
+    /// thread.
+    MessageAdded { thread_id: String, message: Message },
+    /// An entry was added to the shared log of `primary_id`'s family.
+    LogAppended { primary_id: String, entry: LogEntry },
     /// The turn ended. `message.error` is set if it failed or was stopped.
     Finished { thread_id: String, message: Message },
 }
+
+/// Most model calls in one turn. Each tool round is one call.
+pub const MAX_TOOL_ROUNDS: usize = 8;
 
 pub type Emit = Arc<dyn Fn(ChatEvent) + Send + Sync>;
 
 pub struct Harness {
     store: ThreadStore,
+    logs: LogStore,
     registry: ProviderRegistry,
     settings: RwLock<Settings>,
     settings_path: PathBuf,
@@ -64,6 +79,10 @@ pub struct Harness {
     write_lock: AsyncMutex<()>,
     /// Turns in flight, by thread id.
     running: Mutex<HashMap<String, CancellationToken>>,
+    /// Messages from other threads waiting for a busy thread's turn to end.
+    pub(crate) inbox: Mutex<HashMap<String, Vec<Message>>>,
+    /// Wake-ups used so far, by chain id.
+    chains: Mutex<HashMap<String, u32>>,
 }
 
 impl Harness {
@@ -73,11 +92,14 @@ impl Harness {
         let settings_path = data_dir.join("settings.json");
         Ok(Self {
             store: ThreadStore::new(data_dir.join("threads"))?,
+            logs: LogStore::new(data_dir.join("logs"))?,
             registry,
             settings: RwLock::new(Settings::load(&settings_path)?),
             settings_path,
             write_lock: AsyncMutex::new(()),
             running: Mutex::new(HashMap::new()),
+            inbox: Mutex::new(HashMap::new()),
+            chains: Mutex::new(HashMap::new()),
         })
     }
 
@@ -130,10 +152,76 @@ impl Harness {
         Ok(thread)
     }
 
+    /// Delete a thread. Deleting a primary also deletes its sub-threads and
+    /// its family's log.
     pub async fn delete_thread(&self, id: &str) -> Result<()> {
-        self.stop(id);
+        let thread = self.store.load(id)?;
+        let mut ids = vec![id.to_string()];
+        if thread.is_primary() {
+            ids.extend(
+                self.store
+                    .list()?
+                    .into_iter()
+                    .filter(|t| t.parent_id.as_deref() == Some(id))
+                    .map(|t| t.id),
+            );
+        }
+        for id in &ids {
+            self.stop(id);
+            self.inbox.lock().unwrap().remove(id);
+        }
         let _g = self.write_lock.lock().await;
-        self.store.delete(id)
+        for id in &ids {
+            self.store.delete(id)?;
+        }
+        if thread.is_primary() {
+            self.logs.delete(id)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn save_new_thread(&self, thread: &Thread) -> Result<()> {
+        self.store.save(thread)
+    }
+
+    // ----- family logs ----------------------------------------------------------
+
+    /// The shared log of a primary thread and its sub-threads.
+    pub fn get_log(&self, primary_id: &str) -> Result<Vec<LogEntry>> {
+        self.logs.read(primary_id)
+    }
+
+    pub(crate) async fn append_log(
+        &self,
+        primary_id: &str,
+        thread_id: &str,
+        thread_title: &str,
+        kind: LogKind,
+        text: &str,
+    ) -> Result<LogEntry> {
+        let _g = self.write_lock.lock().await;
+        self.logs
+            .append(primary_id, thread_id, thread_title, kind, text)
+    }
+
+    // ----- wake-up budget -------------------------------------------------------
+
+    /// Use one wake-up of `chain`, if any are left.
+    pub(crate) fn take_wakeup(&self, chain: &str, max: u32) -> bool {
+        let mut chains = self.chains.lock().unwrap();
+        let used = chains.entry(chain.to_string()).or_insert(0);
+        if *used < max {
+            *used += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn refund_wakeup(&self, chain: &str) {
+        if let Some(used) = self.chains.lock().unwrap().get_mut(chain) {
+            *used = used.saturating_sub(1);
+        }
     }
 
     pub async fn rename_thread(&self, id: &str, title: &str) -> Result<Thread> {
@@ -165,7 +253,7 @@ impl Harness {
         self.modify(id, |t| t.system_prompt = prompt).await
     }
 
-    async fn modify(&self, id: &str, f: impl FnOnce(&mut Thread)) -> Result<Thread> {
+    pub(crate) async fn modify(&self, id: &str, f: impl FnOnce(&mut Thread)) -> Result<Thread> {
         let _g = self.write_lock.lock().await;
         let mut thread = self.store.load(id)?;
         f(&mut thread);
@@ -204,28 +292,7 @@ impl Harness {
         if text.is_empty() {
             return Err(Error::Stream("message is empty".into()));
         }
-
-        // Fail fast, before touching the thread, if the provider can't run.
-        let thread = self.store.load(thread_id)?;
-        if !self.settings.read().await.is_model_allowed(&thread.model) {
-            return Err(Error::ModelNotAllowed(thread.model));
-        }
-        if let Some(reason) = self.provider_status(&thread.provider).await? {
-            return Err(Error::NotConfigured {
-                provider: thread.provider,
-                reason,
-            });
-        }
-
-        let token = CancellationToken::new();
-        {
-            let mut running = self.running.lock().unwrap();
-            if running.contains_key(thread_id) {
-                return Err(Error::Busy);
-            }
-            running.insert(thread_id.to_string(), token.clone());
-        }
-
+        let token = self.begin_turn(thread_id).await?;
         let saved = self
             .modify(thread_id, |t| {
                 if t.messages.is_empty() && t.title == DEFAULT_TITLE {
@@ -237,31 +304,203 @@ impl Harness {
         let thread = match saved {
             Ok(t) => t,
             Err(e) => {
-                self.running.lock().unwrap().remove(thread_id);
+                self.end_turn(thread_id);
                 return Err(e);
             }
         };
-
-        let this = Arc::clone(self);
-        let snapshot = thread.clone();
-        tokio::spawn(async move {
-            this.run_turn(snapshot, token, emit).await;
-        });
+        // Each message from the user starts a new chain of automatic turns.
+        let chain = Uuid::new_v4().to_string();
+        self.spawn_turn(thread_id.to_string(), chain, true, token, emit);
         Ok(thread)
     }
 
-    async fn run_turn(self: Arc<Self>, thread: Thread, token: CancellationToken, emit: Emit) {
-        let thread_id = thread.id.clone();
+    /// Check that a turn can run in the thread and mark it as running. Fails
+    /// fast, before the thread is touched, if the provider can't run.
+    pub(crate) async fn begin_turn(&self, thread_id: &str) -> Result<CancellationToken> {
+        let thread = self.store.load(thread_id)?;
+        if !self.settings.read().await.is_model_allowed(&thread.model) {
+            return Err(Error::ModelNotAllowed(thread.model));
+        }
+        if let Some(reason) = self.provider_status(&thread.provider).await? {
+            return Err(Error::NotConfigured {
+                provider: thread.provider,
+                reason,
+            });
+        }
+        let token = CancellationToken::new();
+        let mut running = self.running.lock().unwrap();
+        if running.contains_key(thread_id) {
+            return Err(Error::Busy);
+        }
+        running.insert(thread_id.to_string(), token.clone());
+        Ok(token)
+    }
+
+    pub(crate) fn end_turn(&self, thread_id: &str) {
+        self.running.lock().unwrap().remove(thread_id);
+    }
+
+    /// Run a turn claimed with [`Self::begin_turn`] in the background.
+    /// `chain` is the chain of automatic turns it belongs to; `by_user` is
+    /// true when the user's own message started it.
+    pub(crate) fn spawn_turn(
+        self: &Arc<Self>,
+        thread_id: String,
+        chain: String,
+        by_user: bool,
+        token: CancellationToken,
+        emit: Emit,
+    ) {
+        let this = Arc::clone(self);
+        tokio::spawn(async move {
+            let last = this.run_turn(&thread_id, &chain, token, emit.clone()).await;
+            this.end_turn(&thread_id);
+            this.report_to_primary(&thread_id, &chain, by_user, &last, emit.clone())
+                .await;
+            this.flush_inbox(&thread_id, emit).await;
+        });
+    }
+
+    /// The tool loop. Returns the turn's last reply.
+    async fn run_turn(
+        self: &Arc<Self>,
+        thread_id: &str,
+        chain: &str,
+        token: CancellationToken,
+        emit: Emit,
+    ) -> Message {
+        let mut round = 0;
+        loop {
+            round += 1;
+            let mut message = self.model_call(thread_id, &token, &emit).await;
+
+            // Tool calls in a usable reply. Results are always saved with the
+            // reply, even when the tools are not run, because the API rejects
+            // a tool call that has no result.
+            let calls: Vec<(String, String, serde_json::Value)> = if message.error.is_none() {
+                message
+                    .tool_calls()
+                    .map(|(id, name, input)| (id.into(), name.into(), input.clone()))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if calls.is_empty() {
+                return self.finish(thread_id, message, None, &emit).await;
+            }
+
+            let wants_results = message.stop_reason.as_deref() == Some("tool_use");
+            let not_run = if token.is_cancelled() {
+                Some("Not run: the user stopped this turn.".to_string())
+            } else if !wants_results {
+                Some(format!(
+                    "Not run: the reply ended ({}) before the call was complete.",
+                    message.stop_reason.as_deref().unwrap_or("unknown reason")
+                ))
+            } else if round >= MAX_TOOL_ROUNDS {
+                Some(format!(
+                    "Not run: this turn reached its limit of {MAX_TOOL_ROUNDS} tool rounds."
+                ))
+            } else {
+                None
+            };
+
+            let mut results = Vec::new();
+            match &not_run {
+                Some(reason) => {
+                    for (id, name, _) in &calls {
+                        results.push(Part::ToolResult {
+                            tool_call_id: id.clone(),
+                            name: name.clone(),
+                            content: reason.clone(),
+                            is_error: true,
+                        });
+                    }
+                }
+                None => {
+                    for (id, name, input) in &calls {
+                        // Reload each time: a tool may have changed the thread.
+                        let part = match self.store.load(thread_id) {
+                            Ok(thread) => {
+                                let cx = CallContext {
+                                    thread: &thread,
+                                    chain,
+                                    emit: &emit,
+                                };
+                                self.run_tool(&cx, id, name, input).await
+                            }
+                            Err(e) => Part::ToolResult {
+                                tool_call_id: id.clone(),
+                                name: name.clone(),
+                                content: e.to_string(),
+                                is_error: true,
+                            },
+                        };
+                        results.push(part);
+                    }
+                }
+            }
+            let results = Message::tool_results(results);
+
+            if not_run.is_some() {
+                return self.finish(thread_id, message, Some(results), &emit).await;
+            }
+
+            // Save the reply and its results together, then go round again.
+            let saved = {
+                let (m, r) = (message.clone(), results.clone());
+                self.modify(thread_id, move |t| {
+                    t.messages.push(m);
+                    t.messages.push(r);
+                })
+                .await
+            };
+            if let Err(e) = saved {
+                message.error = Some(format!("could not save reply: {e}"));
+                emit(ChatEvent::Finished {
+                    thread_id: thread_id.to_string(),
+                    message: message.clone(),
+                });
+                return message;
+            }
+            for m in [message, results] {
+                emit(ChatEvent::MessageAdded {
+                    thread_id: thread_id.to_string(),
+                    message: m,
+                });
+            }
+        }
+    }
+
+    /// One model call: stream a reply and return it as a message (with
+    /// `error` set if it failed or was stopped).
+    async fn model_call(
+        self: &Arc<Self>,
+        thread_id: &str,
+        token: &CancellationToken,
+        emit: &Emit,
+    ) -> Message {
         let message_id = Uuid::new_v4().to_string();
+        let thread = match self.store.load(thread_id) {
+            Ok(t) => t,
+            Err(e) => {
+                let mut m = Message::user("");
+                m.id = message_id;
+                m.role = Role::Assistant;
+                m.parts.clear();
+                m.error = Some(e.to_string());
+                return m;
+            }
+        };
         emit(ChatEvent::Started {
-            thread_id: thread_id.clone(),
+            thread_id: thread_id.to_string(),
             message_id: message_id.clone(),
             model: thread.model.clone(),
         });
 
         let mut partial = Partial::default();
         let outcome = tokio::select! {
-            r = self.generate(&thread, &thread_id, &message_id, &emit, &mut partial) => r,
+            r = self.generate(&thread, thread_id, &message_id, emit, &mut partial) => r,
             _ = token.cancelled() => Err(Error::Cancelled),
         };
 
@@ -276,6 +515,7 @@ impl Harness {
             stop_reason: None,
             usage: None,
             error: None,
+            from_thread: None,
         };
         match outcome {
             Ok(c) => {
@@ -294,14 +534,25 @@ impl Harness {
                 });
             }
         }
+        message
+    }
 
+    /// Save the turn's last reply (and the results of any tool calls in it
+    /// that were not run) and tell the UI the turn is over.
+    async fn finish(
+        &self,
+        thread_id: &str,
+        mut message: Message,
+        results: Option<Message>,
+        emit: &Emit,
+    ) -> Message {
         let saved = {
-            let _g = self.write_lock.lock().await;
-            self.store.load(&thread_id).and_then(|mut t| {
-                t.messages.push(message.clone());
-                t.updated_at = Utc::now();
-                self.store.save(&t)
+            let (m, r) = (message.clone(), results.clone());
+            self.modify(thread_id, move |t| {
+                t.messages.push(m);
+                t.messages.extend(r);
             })
+            .await
         };
         if let Err(e) = saved {
             // Thread deleted mid-turn, or a disk error: still tell the UI.
@@ -309,8 +560,17 @@ impl Harness {
                 .error
                 .get_or_insert_with(|| format!("could not save reply: {e}"));
         }
-        self.running.lock().unwrap().remove(&thread_id);
-        emit(ChatEvent::Finished { thread_id, message });
+        emit(ChatEvent::Finished {
+            thread_id: thread_id.to_string(),
+            message: message.clone(),
+        });
+        if let Some(r) = results {
+            emit(ChatEvent::MessageAdded {
+                thread_id: thread_id.to_string(),
+                message: r,
+            });
+        }
+        message
     }
 
     async fn generate(
@@ -323,10 +583,16 @@ impl Harness {
     ) -> Result<Completion> {
         let provider = self.registry.get(&thread.provider)?;
         let settings = self.settings.read().await.provider(&thread.provider);
+        let tools = if self.settings.read().await.thread_tools {
+            tool_specs(thread.is_primary())
+        } else {
+            Vec::new()
+        };
         let request = ChatRequest {
             model: thread.model.clone(),
             system: thread.system_prompt.clone(),
             messages: thread.history().cloned().collect(),
+            tools,
         };
         let mut stream = provider.stream(&settings, request).await?;
         let (tid, mid) = (thread_id.to_string(), message_id.to_string());
