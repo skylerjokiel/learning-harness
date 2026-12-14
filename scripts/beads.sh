@@ -5,6 +5,9 @@
 #                            and print the bd workflow primer
 #   scripts/beads.sh save    write the task graph back to .beads/issues.jsonl
 #                            (run before every commit that changes beads)
+#   scripts/beads.sh merge-driver BASE OURS THEIRS
+#                            git merge driver for .beads/issues.jsonl (set up
+#                            by `setup`, declared in .gitattributes)
 #
 # The committed .beads/issues.jsonl is the shared source of truth. Each clone
 # keeps its own local Dolt database (git-ignored) built from that file.
@@ -23,9 +26,47 @@ ensure_bd() {
   fi
 }
 
+# Three-way merge of issues.jsonl by issue id: an issue changed on both sides
+# keeps the newer updated_at; one deleted on one side and untouched on the
+# other is dropped. Output is sorted, like `save`.
+merge_jsonl() {
+  python3 - "$1" "$2" "$3" <<'PYEOF'
+import json, sys
+def load(path):
+    out = {}
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                out[json.loads(line)["id"]] = line
+    return out
+base, ours, theirs = (load(p) for p in sys.argv[1:4])
+def stamp(line):
+    return json.loads(line).get("updated_at", "")
+merged = {}
+for i in set(ours) | set(theirs):
+    a, b, o = ours.get(i), theirs.get(i), base.get(i)
+    if a and b:
+        merged[i] = a if stamp(a) >= stamp(b) else b
+    elif a or b:
+        kept = a or b
+        if o is None or kept != o:  # added, or changed on the side that kept it
+            merged[i] = kept
+with open(sys.argv[2], "w", encoding="utf-8") as f:
+    for i in sorted(merged):
+        f.write(merged[i] + "\n")
+PYEOF
+}
+
 case "${1:-}" in
+  merge-driver)
+    merge_jsonl "$2" "$3" "$4"
+    ;;
   setup)
+    git config merge.beads-jsonl.name "beads issues.jsonl merge"
+    git config merge.beads-jsonl.driver 'bash scripts/beads.sh merge-driver %O %A %B'
     ensure_bd || exit 0
+    chmod 700 .beads
     if [ -d .beads/embeddeddolt ]; then
       # Existing clone: pick up beads that arrived through git pull/merge.
       bd import .beads/issues.jsonl >/dev/null
@@ -36,7 +77,12 @@ case "${1:-}" in
     ;;
   save)
     ensure_bd
-    bd export -o .beads/issues.jsonl
+    chmod 700 .beads
+    # Sorted by id so diffs stay small and concurrent edits rarely touch
+    # neighbouring lines.
+    bd export | LC_ALL=C sort > .beads/issues.jsonl.tmp
+    mv -f .beads/issues.jsonl.tmp .beads/issues.jsonl
+    echo "Saved $(wc -l < .beads/issues.jsonl | tr -d ' ') beads to .beads/issues.jsonl" >&2
     ;;
   *)
     echo "usage: scripts/beads.sh setup|save" >&2

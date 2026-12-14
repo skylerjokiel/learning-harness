@@ -34,10 +34,13 @@ messages and PR description. File follow-ups as new beads rather than
 leaving them in prose.
 
 **Before every commit** that changed beads, run `scripts/beads.sh save` and
-commit `.beads/issues.jsonl` with the code it describes. The file has one
-issue per line, so concurrent PRs usually merge cleanly; on a conflict, keep
-both sides' lines (newest `updated_at` wins for the same id), then run
-`scripts/beads.sh setup`.
+commit `.beads/issues.jsonl` with the code it describes. The file is sorted
+by id, one issue per line. `setup` registers a git merge driver
+(`.gitattributes`) that merges it by issue id, keeping the newer
+`updated_at` when both sides changed the same bead, so a local
+`git merge origin/main` resolves it for you. GitHub's web merge does not run
+the driver: if a PR shows a conflict there, merge `main` into the branch
+locally, then run `scripts/beads.sh setup` to load the result.
 
 **Claims are not atomic across sessions.** Two cloud threads only see each
 other's claims after a merge to `main`. If you are dispatching work to
