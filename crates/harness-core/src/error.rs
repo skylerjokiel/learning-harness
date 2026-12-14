@@ -1,0 +1,38 @@
+use thiserror::Error;
+
+/// Every error the core can return. Kept as one enum so the GUI layer can turn
+/// any of them into a string for the user.
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error("thread not found: {0}")]
+    ThreadNotFound(String),
+
+    #[error("unknown provider: {0}")]
+    UnknownProvider(String),
+
+    #[error("{provider} is not configured: {reason}")]
+    NotConfigured { provider: String, reason: String },
+
+    #[error("API error ({status}): {message}")]
+    Api { status: u16, message: String },
+
+    #[error("stream error: {0}")]
+    Stream(String),
+
+    #[error("a reply is already being generated in this thread")]
+    Busy,
+
+    #[error("cancelled")]
+    Cancelled,
+
+    #[error(transparent)]
+    Http(#[from] reqwest::Error),
+
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
