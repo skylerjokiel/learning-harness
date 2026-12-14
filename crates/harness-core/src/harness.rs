@@ -93,6 +93,12 @@ impl Harness {
 
     pub async fn update_settings(&self, settings: Settings) -> Result<Settings> {
         self.registry.get(&settings.default_provider)?;
+        if !settings.is_model_allowed(&settings.default_model) {
+            return Err(Error::InvalidSettings(format!(
+                "the default model {} is not in the allowed models",
+                settings.default_model
+            )));
+        }
         settings.save(&self.settings_path)?;
         *self.settings.write().await = settings.clone();
         Ok(settings)
@@ -144,6 +150,9 @@ impl Harness {
 
     pub async fn set_thread_model(&self, id: &str, provider: &str, model: &str) -> Result<Thread> {
         self.registry.get(provider)?;
+        if !self.settings.read().await.is_model_allowed(model) {
+            return Err(Error::ModelNotAllowed(model.into()));
+        }
         self.modify(id, |t| {
             t.provider = provider.into();
             t.model = model.into();
@@ -198,6 +207,9 @@ impl Harness {
 
         // Fail fast, before touching the thread, if the provider can't run.
         let thread = self.store.load(thread_id)?;
+        if !self.settings.read().await.is_model_allowed(&thread.model) {
+            return Err(Error::ModelNotAllowed(thread.model));
+        }
         if let Some(reason) = self.provider_status(&thread.provider).await? {
             return Err(Error::NotConfigured {
                 provider: thread.provider,

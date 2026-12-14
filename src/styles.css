@@ -161,3 +161,6 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .dialog label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
 .dialog fieldset { border: 1px solid var(--border); border-radius: 8px; display: flex; flex-direction: column; gap: 10px; }
 .dialog p { margin: 0; }
+.dialog label.check { flex-direction: row; align-items: center; gap: 8px; }
+.dialog .checks { display: flex; flex-direction: column; gap: 6px; padding-left: 24px; }
+option:disabled { color: var(--muted); }

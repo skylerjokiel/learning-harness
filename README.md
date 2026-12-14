@@ -10,6 +10,7 @@ models, ...) can be added without touching the rest of the app.
 - Chat with Claude, with replies streamed token by token
 - Threads: create, switch, rename, delete; titles come from the first message
 - Per-thread model picker and system prompt
+- Allowed-models list (Haiku only by default) so testing stays cheap
 - Claude's reasoning summary shown in a collapsible "Thought process"
 - Stop a reply mid-stream; failed or stopped replies are kept on screen but
   not sent back to the model
@@ -69,8 +70,10 @@ from a different provider is replayed as plain text.
 
 ### Claude request settings
 
-- Model: Claude Opus 5.5 by default; Sonnet 5.5, Haiku 5.5 and Fable 5.2 are
-  in the picker.
+- Models: Opus 5.5, Sonnet 5.5, Haiku 5.5 and Fable 5.2 are all listed.
+  While testing, Settings > Allowed models restricts calls to **Haiku 5.5
+  only** (the default). Other models stay visible but greyed out, and the core
+  refuses to call them. Untick the restriction to use every model.
 - `thinking: {type: "adaptive", display: "summarized"}`, so reasoning streams
   as readable text instead of a silent pause.
 - `max_tokens: 64000`, streamed.

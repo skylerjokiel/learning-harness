@@ -66,7 +66,12 @@ export interface Settings {
   default_model: string;
   default_system_prompt?: string;
   providers: Record<string, ProviderSettings>;
+  /** Models that may be called. Empty means all. */
+  allowed_models: string[];
 }
+
+export const isAllowed = (s: Settings | null, model: string) =>
+  !s || s.allowed_models.length === 0 || s.allowed_models.includes(model);
 
 export type ChatEvent =
   | { type: "started"; thread_id: string; message_id: string; model: string }

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { ProviderStatus, Thread } from "../types";
+import { isAllowed, type ProviderStatus, type Settings, type Thread } from "../types";
 import { MessageView, Markdown, ThinkingBlock } from "./MessageView";
 import { Composer } from "./Composer";
 
@@ -15,6 +15,7 @@ export interface LiveReply {
 interface Props {
   thread: Thread | null;
   providers: ProviderStatus[];
+  settings: Settings | null;
   live?: LiveReply;
   onSend: (text: string) => Promise<boolean>;
   onStop: () => void;
@@ -22,7 +23,7 @@ interface Props {
   onSystemPrompt: (prompt: string | null) => void;
 }
 
-export function ChatView({ thread, providers, live, onSend, onStop, onModelChange, onSystemPrompt }: Props) {
+export function ChatView({ thread, providers, settings, live, onSend, onStop, onModelChange, onSystemPrompt }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const [showSystem, setShowSystem] = useState(false);
   const [systemDraft, setSystemDraft] = useState("");
@@ -69,8 +70,9 @@ export function ChatView({ thread, providers, live, onSend, onStop, onModelChang
             {providers.map((p) => (
               <optgroup key={p.id} label={p.display_name}>
                 {p.models.map((m) => (
-                  <option key={m.id} value={`${p.id}::${m.id}`}>
+                  <option key={m.id} value={`${p.id}::${m.id}`} disabled={!isAllowed(settings, m.id)}>
                     {m.display_name}
+                    {isAllowed(settings, m.id) ? "" : " (not allowed)"}
                   </option>
                 ))}
               </optgroup>
@@ -88,6 +90,15 @@ export function ChatView({ thread, providers, live, onSend, onStop, onModelChang
           </button>
         </div>
       </header>
+
+      {!isAllowed(settings, thread.model) && (
+        <div className="banner warn">
+          <span>
+            This thread uses {thread.model}, which isn't in the allowed models. Pick an allowed model above to keep
+            chatting.
+          </span>
+        </div>
+      )}
 
       {showSystem && (
         <div className="system-editor">

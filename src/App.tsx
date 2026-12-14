@@ -168,6 +168,7 @@ export default function App() {
         <ChatView
           thread={active}
           providers={providers}
+          settings={settings}
           live={active ? live[active.id] : undefined}
           onSend={send}
           onStop={() => active && api.stopGeneration(active.id).catch(report)}

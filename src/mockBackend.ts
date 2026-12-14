@@ -1,7 +1,7 @@
 // In-memory stand-in for the Rust core, used only when the UI runs in a plain
 // browser. It fakes a streamed reply so the chat flow can be exercised.
 
-import type { ChatEvent, Message, ProviderStatus, Settings, Thread } from "./types";
+import { isAllowed, type ChatEvent, type Message, type ProviderStatus, type Settings, type Thread } from "./types";
 
 const providers: ProviderStatus[] = [
   {
@@ -21,8 +21,9 @@ const providers: ProviderStatus[] = [
 
 let settings: Settings = {
   default_provider: "anthropic",
-  default_model: "claude-opus-5-5",
+  default_model: "claude-haiku-5-5",
   providers: {},
+  allowed_models: ["claude-haiku-5-5"],
 };
 
 const threads = new Map<string, Thread>();
@@ -101,6 +102,8 @@ export const mockBackend = {
       case "get_settings":
         return r(settings);
       case "update_settings":
+        if (!isAllowed(args.settings, args.settings.default_model))
+          throw `invalid settings: the default model ${args.settings.default_model} is not in the allowed models`;
         settings = args.settings;
         return r(settings);
       case "list_threads":
@@ -143,6 +146,7 @@ export const mockBackend = {
       }
       case "set_thread_model": {
         const t = get(args.id);
+        if (!isAllowed(settings, args.model)) throw `${args.model} is not in the allowed models (change this in Settings)`;
         t.provider = args.provider;
         t.model = args.model;
         return r(touch(t));
@@ -154,6 +158,7 @@ export const mockBackend = {
       }
       case "send_message": {
         const t = get(args.threadId);
+        if (!isAllowed(settings, t.model)) throw `${t.model} is not in the allowed models (change this in Settings)`;
         if (running.has(t.id)) throw "a reply is already being generated in this thread";
         const text = String(args.text).trim();
         if (t.messages.length === 0 && t.title === "New thread") t.title = text.split("\n")[0].slice(0, 48);

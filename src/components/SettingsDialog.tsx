@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { ProviderStatus, Settings } from "../types";
+import { isAllowed, type ProviderStatus, type Settings } from "../types";
 
 interface Props {
   settings: Settings;
@@ -10,6 +10,16 @@ interface Props {
 
 export function SettingsDialog({ settings, providers, onClose, onSave }: Props) {
   const [draft, setDraft] = useState<Settings>(structuredClone(settings));
+  const restricted = draft.allowed_models.length > 0;
+  const allModels = providers.flatMap((p) => p.models);
+
+  const setAllowed = (allowed: string[]) =>
+    setDraft((d) => ({
+      ...d,
+      allowed_models: allowed,
+      // Keep the default pointing at an allowed model.
+      default_model: isAllowed({ ...d, allowed_models: allowed }, d.default_model) ? d.default_model : allowed[0],
+    }));
 
   const setProvider = (id: string, field: "api_key" | "base_url", value: string) =>
     setDraft((d) => ({
@@ -34,14 +44,53 @@ export function SettingsDialog({ settings, providers, onClose, onSave }: Props) 
             {providers.map((p) => (
               <optgroup key={p.id} label={p.display_name}>
                 {p.models.map((m) => (
-                  <option key={m.id} value={`${p.id}::${m.id}`}>
+                  <option key={m.id} value={`${p.id}::${m.id}`} disabled={!isAllowed(draft, m.id)}>
                     {m.display_name}
+                    {isAllowed(draft, m.id) ? "" : " (not allowed)"}
                   </option>
                 ))}
               </optgroup>
             ))}
           </select>
         </label>
+
+        <fieldset>
+          <legend>Allowed models</legend>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={restricted}
+              onChange={(e) => setAllowed(e.target.checked ? [draft.default_model] : [])}
+            />
+            Only allow these models (keeps testing cheap)
+          </label>
+          {restricted && (
+            <div className="checks">
+              {allModels.map((m) => (
+                <label key={m.id} className="check">
+                  <input
+                    type="checkbox"
+                    checked={draft.allowed_models.includes(m.id)}
+                    disabled={draft.allowed_models.length === 1 && draft.allowed_models[0] === m.id}
+                    onChange={(e) =>
+                      setAllowed(
+                        e.target.checked
+                          ? [...draft.allowed_models, m.id]
+                          : draft.allowed_models.filter((x) => x !== m.id),
+                      )
+                    }
+                  />
+                  {m.display_name}
+                </label>
+              ))}
+            </div>
+          )}
+          <p className="muted small">
+            {restricted
+              ? "Other models stay visible but can't be picked or called."
+              : "Every model can be used."}
+          </p>
+        </fieldset>
 
         <label>
           Default system prompt

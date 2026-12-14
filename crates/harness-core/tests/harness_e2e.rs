@@ -117,6 +117,8 @@ async fn two_turns_stream_persist_and_replay() {
     let h = Arc::new(Harness::open(dir.path(), ProviderRegistry::with_defaults()).unwrap());
 
     let mut settings = Settings::default();
+    settings.allowed_models.clear(); // allow every model
+    settings.default_model = "claude-opus-5-5".into();
     settings.providers.insert(
         "anthropic".into(),
         ProviderSettings {
@@ -221,5 +223,45 @@ async fn missing_key_is_reported_before_sending() {
     let thread = h.create_thread().await.unwrap();
     let r = h.send_message(&thread.id, "hi", Arc::new(|_| {})).await;
     assert!(r.is_err());
+    assert!(h.get_thread(&thread.id).unwrap().messages.is_empty());
+}
+
+#[tokio::test]
+async fn allowlist_blocks_other_models() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Arc::new(Harness::open(dir.path(), ProviderRegistry::with_defaults()).unwrap());
+    let mut settings = Settings::default();
+    settings.providers.insert(
+        "anthropic".into(),
+        ProviderSettings {
+            api_key: Some("k".into()),
+            base_url: Some("http://127.0.0.1:9".into()),
+        },
+    );
+    h.update_settings(settings.clone()).await.unwrap();
+
+    // New threads use Haiku; switching to Opus is refused.
+    let thread = h.create_thread().await.unwrap();
+    assert_eq!(thread.model, "claude-haiku-5-5");
+    let r = h
+        .set_thread_model(&thread.id, "anthropic", "claude-opus-5-5")
+        .await;
+    assert!(matches!(r, Err(harness_core::Error::ModelNotAllowed(_))));
+
+    // A default outside the allowlist is rejected.
+    settings.default_model = "claude-opus-5-5".into();
+    assert!(h.update_settings(settings).await.is_err());
+
+    // A thread saved with Opus earlier can't send while Opus is disallowed.
+    let mut s = h.settings().await;
+    s.allowed_models.clear();
+    h.update_settings(s.clone()).await.unwrap();
+    h.set_thread_model(&thread.id, "anthropic", "claude-opus-5-5")
+        .await
+        .unwrap();
+    s.allowed_models = vec!["claude-haiku-5-5".into()];
+    h.update_settings(s).await.unwrap();
+    let r = h.send_message(&thread.id, "hi", Arc::new(|_| {})).await;
+    assert!(matches!(r, Err(harness_core::Error::ModelNotAllowed(_))));
     assert!(h.get_thread(&thread.id).unwrap().messages.is_empty());
 }

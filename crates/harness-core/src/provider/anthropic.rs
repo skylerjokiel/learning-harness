@@ -26,6 +26,8 @@ pub const BASE_URL_ENV: &str = "ANTHROPIC_BASE_URL";
 /// retries it on a suitable fallback model within the same stream.
 pub const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
 pub const DEFAULT_MODEL: &str = "claude-opus-5-5";
+/// Cheapest model, allowed by default while testing.
+pub const TEST_MODEL: &str = "claude-haiku-5-5";
 pub const MAX_TOKENS: u32 = 64_000;
 
 struct Model {

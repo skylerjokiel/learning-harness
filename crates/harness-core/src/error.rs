@@ -19,6 +19,12 @@ pub enum Error {
     #[error("stream error: {0}")]
     Stream(String),
 
+    #[error("{0} is not in the allowed models (change this in Settings)")]
+    ModelNotAllowed(String),
+
+    #[error("invalid settings: {0}")]
+    InvalidSettings(String),
+
     #[error("a reply is already being generated in this thread")]
     Busy,
 
