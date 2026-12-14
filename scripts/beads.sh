@@ -34,6 +34,17 @@ ensure_bd() {
 merge_jsonl() {
   python3 - "$1" "$2" "$3" <<'PYEOF'
 import json, sys
+from datetime import datetime, timedelta, timezone
+FMT = "%Y-%m-%dT%H:%M:%SZ"
+def bump(*stamps):
+    # One second past both sides and now, so bd import sees it as newer.
+    t = datetime.now(timezone.utc).replace(microsecond=0, tzinfo=None)
+    for st in stamps:
+        try:
+            t = max(t, datetime.strptime(st or "", FMT))
+        except ValueError:
+            pass
+    return (t + timedelta(seconds=1)).strftime(FMT)
 def load(path):
     out = {}
     with open(path, encoding="utf-8") as f:
@@ -57,6 +68,10 @@ def merge(o, a, b):
         if v is not None:
             out[k] = v
     out["updated_at"] = newer.get("updated_at")
+    if out != a and out != b:
+        # A blend of both sides: stamp it so `bd import` treats it as
+        # newer than either clone's local copy.
+        out["updated_at"] = bump(a.get("updated_at"), b.get("updated_at"))
     return out
 merged = {}
 for i in set(ours) | set(theirs):
