@@ -204,3 +204,17 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .dialog label.check { flex-direction: row; align-items: center; gap: 8px; }
 .dialog .checks { display: flex; flex-direction: column; gap: 6px; padding-left: 24px; }
 option:disabled { color: var(--muted); }
+
+/* Decision model: what Auto picked for a reply, and the decide tool. */
+.route-info { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin: 2px 0 6px; font-size: 12px; }
+.route-chip { border-radius: 999px; padding: 1px 8px; border: 1px solid var(--border); background: var(--panel); white-space: nowrap; }
+.route-chip.tier-fast { border-color: #7fb48a; background: color-mix(in srgb, #7fb48a 15%, var(--surface)); }
+.route-chip.tier-balanced { border-color: #7f9fc4; background: color-mix(in srgb, #7f9fc4 15%, var(--surface)); }
+.route-chip.tier-smart { border-color: #b48fd0; background: color-mix(in srgb, #b48fd0 15%, var(--surface)); }
+.route-reason { color: var(--muted); }
+.routing { color: var(--muted); font-size: 12px; font-style: italic; }
+.tool-result.decision { color: var(--text); }
+.dialog fieldset { min-width: 0; }
+.tier-grid select, .row select { min-width: 0; }
+.tier-grid { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px 8px; align-items: center; }
+.tier-grid .tier-name { font-weight: 500; }

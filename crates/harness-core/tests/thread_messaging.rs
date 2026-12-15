@@ -102,6 +102,8 @@ async fn harness(base_url: String, max_wakeups: u32) -> (tempfile::TempDir, Arc<
         max_wakeups_per_chain: max_wakeups,
         ..Default::default()
     };
+    // Routing is covered in decision_model.rs; here every call is a thread's.
+    settings.decision.auto_route_new_threads = false;
     settings.providers.insert(
         "anthropic".into(),
         ProviderSettings {

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   isAllowed,
+  type RouteDecision,
   type LogEntry,
   type Part,
   type ProviderStatus,
@@ -8,13 +9,17 @@ import {
   type Thread,
   type ThreadSummary,
 } from "../types";
-import { MessageView, Markdown, ThinkingBlock } from "./MessageView";
+import { MessageView, Markdown, RouteInfo, ThinkingBlock } from "./MessageView";
 import { Composer } from "./Composer";
 
 /** A reply that is still streaming. */
 export interface LiveReply {
   messageId: string;
   model: string;
+  /** In an Auto thread: the decision model's pick for this turn. */
+  route?: RouteDecision;
+  /** The decision model is still choosing. */
+  routing?: boolean;
   text: string;
   thinking: string;
   notices: string[];
@@ -32,6 +37,7 @@ interface Props {
   onSend: (text: string) => Promise<boolean>;
   onStop: () => void;
   onModelChange: (provider: string, model: string) => void;
+  onAutoRoute: () => void;
   onSystemPrompt: (prompt: string | null) => void;
 }
 
@@ -46,6 +52,7 @@ export function ChatView({
   onSend,
   onStop,
   onModelChange,
+  onAutoRoute,
   onSystemPrompt,
 }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
@@ -87,7 +94,9 @@ export function ChatView({
     );
   }
 
-  const modelValue = `${thread.provider}::${thread.model}`;
+  const AUTO = "auto";
+  const modelValue = thread.auto_route ? AUTO : `${thread.provider}::${thread.model}`;
+  const decisionModel = settings?.decision.model;
 
   return (
     <div className="chat">
@@ -117,10 +126,15 @@ export function ChatView({
             value={modelValue}
             disabled={!!live}
             onChange={(e) => {
+              if (e.target.value === AUTO) return onAutoRoute();
               const [p, m] = e.target.value.split("::");
               onModelChange(p, m);
             }}
+            title={thread.auto_route ? "The decision model picks a model for each turn" : undefined}
           >
+            <option value={AUTO} disabled={!!decisionModel && !isAllowed(settings, decisionModel)}>
+              Auto (decision model picks)
+            </option>
             {providers.map((p) => (
               <optgroup key={p.id} label={p.display_name}>
                 {p.models.map((m) => (
@@ -131,7 +145,7 @@ export function ChatView({
                 ))}
               </optgroup>
             ))}
-            {!providers.some((p) => p.id === thread.provider && p.models.some((m) => m.id === thread.model)) && (
+            {!thread.auto_route && !providers.some((p) => p.id === thread.provider && p.models.some((m) => m.id === thread.model)) && (
               <option value={modelValue}>{thread.model}</option>
             )}
           </select>
@@ -145,7 +159,7 @@ export function ChatView({
         </div>
       </header>
 
-      {!isAllowed(settings, thread.model) && (
+      {!thread.auto_route && !isAllowed(settings, thread.model) && (
         <div className="banner warn">
           <span>
             This thread uses {thread.model}, which isn't in the allowed models. Pick an allowed model above to keep
@@ -195,14 +209,20 @@ export function ChatView({
         ))}
         {live && (
           <div className="msg assistant">
-            <div className="msg-meta">{live.model}</div>
+            <div className="msg-meta">{live.routing ? "Auto" : live.model}</div>
+            {live.routing && <div className="routing">Choosing a model…</div>}
+            {live.route && <RouteInfo route={live.route} />}
             {live.notices.map((n, i) => (
               <div key={i} className="notice">
                 {n}
               </div>
             ))}
             {live.thinking && <ThinkingBlock text={live.thinking} live={!live.text} />}
-            {live.text ? <Markdown text={live.text} /> : !live.thinking && <div className="typing">●●●</div>}
+            {live.text ? (
+              <Markdown text={live.text} />
+            ) : (
+              !live.thinking && !live.routing && <div className="typing">●●●</div>
+            )}
           </div>
         )}
       </div>

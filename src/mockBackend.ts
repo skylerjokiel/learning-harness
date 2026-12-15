@@ -3,7 +3,9 @@
 // including threads working together. In a primary thread, mention
 // "sub-thread" and the mock "model" starts two sub-threads that post to the
 // family log and report back; mention another primary's title and it sends
-// that thread a message.
+// that thread a message. Threads in Auto mode get a canned routing decision
+// (by keywords and length) before each turn, and a message with "decide"
+// makes the mock call the decide tool.
 
 import {
   isAllowed,
@@ -14,6 +16,8 @@ import {
   type LogKind,
   type Part,
   type ProviderStatus,
+  type RouteDecision,
+  type Tier,
   type Settings,
   type Thread,
 } from "./types";
@@ -41,7 +45,52 @@ let settings: Settings = {
   allowed_models: ["claude-haiku-5-5"],
   thread_tools: true,
   max_wakeups_per_chain: 5,
+  decision: {
+    model: "claude-haiku-5-5",
+    effort: "low",
+    fast: { model: "claude-haiku-5-5", effort: "low" },
+    balanced: { model: "claude-sonnet-5-5", effort: "medium" },
+    smart: { model: "claude-opus-5-5", effort: "high" },
+    auto_route_new_threads: true,
+    decide_tool: true,
+  },
 };
+
+/** The decision model's pick for the turn running in each Auto thread. */
+const routes = new Map<string, RouteDecision>();
+
+const NEAREST: Record<Tier, Tier[]> = {
+  fast: ["balanced", "smart"],
+  balanced: ["fast", "smart"],
+  smart: ["balanced", "fast"],
+};
+
+/** Like the core's route(): a canned pick, kept inside the allowed models. */
+function mockRoute(text: string): RouteDecision {
+  const d = settings.decision;
+  let tier: Tier = "balanced";
+  let reason = "Everyday request; the balanced tier fits.";
+  if (/design|architect|debug|prove|trade-?off|strategy|why does/i.test(text) || text.length > 400) {
+    tier = "smart";
+    reason = "Open-ended design question that needs careful reasoning.";
+  } else if (text.length < 40 || /^(hi|hello|hey|thanks|thank you|ok)\b/i.test(text)) {
+    tier = "fast";
+    reason = "Short, simple message; a quick answer is enough.";
+  }
+  const want = d[tier];
+  const model = isAllowed(settings, want.model)
+    ? want.model
+    : (NEAREST[tier].map((t) => d[t].model).find((m) => isAllowed(settings, m)) ?? settings.allowed_models[0]);
+  return {
+    tier,
+    model,
+    effort: want.effort,
+    reason,
+    wanted_model: model === want.model ? undefined : want.model,
+    decided_by: d.model,
+    usage: { input_tokens: 310, output_tokens: 24 },
+  };
+}
 
 const inbox = new Map<string, Message[]>();
 const logs = new Map<string, LogEntry[]>();
@@ -76,7 +125,9 @@ function streamReply(
   done: (msg: Message, stopped: boolean) => void,
 ) {
   const messageId = uid();
-  emit({ type: "started", thread_id: thread.id, message_id: messageId, model: thread.model });
+  const route = routes.get(thread.id);
+  const model = route?.model ?? thread.model;
+  emit({ type: "started", thread_id: thread.id, message_id: messageId, model, route });
   const chunks = [
     ...(thinking.match(/.{1,12}/g) ?? []).map((t) => ({ kind: "thinking" as const, t })),
     ...(text.match(/[\s\S]{1,6}/g) ?? []).map((t) => ({ kind: "text" as const, t })),
@@ -94,7 +145,8 @@ function streamReply(
       parts,
       created_at: now(),
       provider: thread.provider,
-      model: thread.model,
+      model,
+      route,
       stop_reason: error ? undefined : extra.length ? "tool_use" : "end_turn",
       usage: error ? undefined : { input_tokens: 42, output_tokens: 64 },
       error,
@@ -157,6 +209,7 @@ function mentionedPrimary(thread: Thread, text: string): Thread | undefined {
 
 function endTurn(thread: Thread, last: Message, chain: string, byUser: boolean) {
   running.delete(thread.id);
+  routes.delete(thread.id);
   thread.messages.push(last);
   touch(thread);
   emit({ type: "finished", thread_id: thread.id, message: last });
@@ -189,7 +242,7 @@ function deliver(target: Thread, messages: Message[]): string {
     return `It was not woken: this chain of automatic turns used its limit of ${settings.max_wakeups_per_chain} wake-ups. It will see the message the next time the user writes there.`;
   chains.set(chain, used + 1);
   running.set(target.id, () => {});
-  setTimeout(() => mockTurn(target, chain, false), 150);
+  setTimeout(() => startTurn(target, chain, false), 150);
   return "It is working on it now.";
 }
 
@@ -203,6 +256,14 @@ function runTool(thread: Thread, chain: string, call: Call): string {
       thread.status = i.status;
       log(family(thread), thread, "status", i.status);
       return "Status updated.";
+    case "decide":
+      return JSON.stringify({
+        choice: Array.isArray(call.input.options) ? call.input.options[0] : "yes",
+        confidence: "medium",
+        reason: "Canned by the browser mock: the first option is the safer default here.",
+        model: settings.decision.model,
+        depth: call.input.depth === "careful" ? "careful" : "quick",
+      });
     case "post_to_log":
       log(family(thread), thread, "post", i.text);
       return `Posted as entry ${logs.get(family(thread))!.length}.`;
@@ -216,6 +277,7 @@ function runTool(thread: Thread, chain: string, call: Call): string {
         model: thread.model,
         system_prompt: thread.system_prompt,
         parent_id: thread.id,
+        auto_route: thread.auto_route,
         messages: [],
       };
       threads.set(sub.id, sub);
@@ -254,6 +316,16 @@ function toolRound(thread: Thread, chain: string, byUser: boolean, calls: Call[]
   });
 }
 
+/** Start a turn: in an Auto thread, ask the (mock) decision model first. */
+function startTurn(thread: Thread, chain: string, byUser: boolean) {
+  if (!thread.auto_route) return mockTurn(thread, chain, byUser);
+  emit({ type: "routing", thread_id: thread.id });
+  setTimeout(() => {
+    routes.set(thread.id, mockRoute(textOf(thread.messages[thread.messages.length - 1])));
+    mockTurn(thread, chain, byUser);
+  }, 400);
+}
+
 /** The mock "model": decides a reply from the last message in the thread. */
 function mockTurn(thread: Thread, chain: string, byUser: boolean) {
   const last = thread.messages[thread.messages.length - 1];
@@ -286,6 +358,21 @@ function mockTurn(thread: Thread, chain: string, byUser: boolean) {
         `"${from.title}" asked me something. I'll answer it.`,
         `Answered **${from.title}**.`,
       );
+  }
+  if (settings.decision.decide_tool && /\bdecide\b/i.test(text)) {
+    return toolRound(
+      thread,
+      chain,
+      byUser,
+      [
+        {
+          name: "decide",
+          input: { question: text, options: ["Ship it now", "Wait for more testing"], depth: "quick" },
+        },
+      ],
+      "This is a judgment call. I'll ask the decision model rather than deliberate at length.",
+      "The decision model says **ship it now**. (Canned by the browser mock.)",
+    );
   }
   const target = settings.thread_tools && !thread.parent_id ? mentionedPrimary(thread, text) : undefined;
   if (target) {
@@ -346,6 +433,7 @@ export const mockBackend = {
               message_count: t.messages.length,
               parent_id: t.parent_id,
               status: t.status,
+              auto_route: t.auto_route,
               last_reply: textOf([...t.messages].reverse().find((m) => m.role === "assistant" && textOf(m))),
             })),
         );
@@ -362,6 +450,7 @@ export const mockBackend = {
           provider: settings.default_provider,
           model: settings.default_model,
           system_prompt: settings.default_system_prompt,
+          auto_route: settings.decision.auto_route_new_threads,
           messages: [],
         };
         threads.set(t.id, t);
@@ -386,6 +475,12 @@ export const mockBackend = {
         if (!isAllowed(settings, args.model)) throw `${args.model} is not in the allowed models (change this in Settings)`;
         t.provider = args.provider;
         t.model = args.model;
+        t.auto_route = false;
+        return r(touch(t));
+      }
+      case "set_thread_auto_route": {
+        const t = get(args.id);
+        t.auto_route = !!args.on;
         return r(touch(t));
       }
       case "set_system_prompt": {
@@ -395,14 +490,15 @@ export const mockBackend = {
       }
       case "send_message": {
         const t = get(args.threadId);
-        if (!isAllowed(settings, t.model)) throw `${t.model} is not in the allowed models (change this in Settings)`;
+        const needs = t.auto_route ? settings.decision.model : t.model;
+        if (!isAllowed(settings, needs)) throw `${needs} is not in the allowed models (change this in Settings)`;
         if (running.has(t.id)) throw "a reply is already being generated in this thread";
         const text = String(args.text).trim();
         if (t.messages.length === 0 && t.title === "New thread") t.title = text.split("\n")[0].slice(0, 48);
         t.messages.push({ id: uid(), role: "user", parts: [{ type: "text", text }], created_at: now() });
         const snapshot = touch(t);
         running.set(t.id, () => {});
-        setTimeout(() => mockTurn(t, uid(), true), 50);
+        setTimeout(() => startTurn(t, uid(), true), 50);
         return r(snapshot);
       }
       case "stop_generation": {

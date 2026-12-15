@@ -21,12 +21,13 @@ use tokio::sync::{Mutex as AsyncMutex, RwLock};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::decision::RouteDecision;
 use crate::log::{LogEntry, LogKind, LogStore};
 use crate::provider::{ChatRequest, Completion, ProviderInfo, ProviderRegistry, StreamEvent};
 use crate::settings::Settings;
 use crate::store::ThreadStore;
 use crate::thread::{title_from, Message, Part, Role, Thread, ThreadSummary, DEFAULT_TITLE};
-use crate::tools::{tool_specs, CallContext};
+use crate::tools::{decide_spec, tool_specs, CallContext};
 use crate::{Error, Result};
 
 /// Progress of an assistant turn, for the UI.
@@ -38,7 +39,12 @@ pub enum ChatEvent {
         thread_id: String,
         message_id: String,
         model: String,
+        /// Set in an Auto thread: the decision model's pick for this turn.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        route: Option<RouteDecision>,
     },
+    /// An Auto thread is asking the decision model which model to use.
+    Routing { thread_id: String },
     TextDelta {
         thread_id: String,
         message_id: String,
@@ -109,6 +115,20 @@ impl Harness {
         self.registry.infos()
     }
 
+    pub(crate) fn registry(&self) -> &ProviderRegistry {
+        &self.registry
+    }
+
+    /// The provider that serves `model`.
+    pub(crate) fn provider_for_model(&self, model: &str) -> Result<String> {
+        self.registry
+            .infos()
+            .into_iter()
+            .find(|p| p.models.iter().any(|m| m.id == model))
+            .map(|p| p.id)
+            .ok_or_else(|| Error::InvalidSettings(format!("no provider serves the model {model}")))
+    }
+
     pub async fn settings(&self) -> Settings {
         self.settings.read().await.clone()
     }
@@ -120,6 +140,16 @@ impl Harness {
                 "the default model {} is not in the allowed models",
                 settings.default_model
             )));
+        }
+        if !settings.is_model_allowed(&settings.decision.model) {
+            return Err(Error::InvalidSettings(format!(
+                "the decision model {} is not in the allowed models",
+                settings.decision.model
+            )));
+        }
+        let d = &settings.decision;
+        for m in [&d.model, &d.fast.model, &d.balanced.model, &d.smart.model] {
+            self.provider_for_model(m)?;
         }
         settings.save(&self.settings_path)?;
         *self.settings.write().await = settings.clone();
@@ -147,6 +177,7 @@ impl Harness {
         let s = self.settings.read().await;
         let mut thread = Thread::new(&s.default_provider, &s.default_model);
         thread.system_prompt = s.default_system_prompt.clone();
+        thread.auto_route = s.decision.auto_route_new_threads;
         drop(s);
         self.store.save(&thread)?;
         Ok(thread)
@@ -244,8 +275,15 @@ impl Harness {
         self.modify(id, |t| {
             t.provider = provider.into();
             t.model = model.into();
+            t.auto_route = false;
         })
         .await
+    }
+
+    /// Turn Auto mode on or off: in Auto, the decision model picks the model
+    /// for each turn.
+    pub async fn set_thread_auto_route(&self, id: &str, on: bool) -> Result<Thread> {
+        self.modify(id, |t| t.auto_route = on).await
     }
 
     pub async fn set_system_prompt(&self, id: &str, prompt: Option<String>) -> Result<Thread> {
@@ -318,14 +356,19 @@ impl Harness {
     /// fast, before the thread is touched, if the provider can't run.
     pub(crate) async fn begin_turn(&self, thread_id: &str) -> Result<CancellationToken> {
         let thread = self.store.load(thread_id)?;
-        if !self.settings.read().await.is_model_allowed(&thread.model) {
-            return Err(Error::ModelNotAllowed(thread.model));
+        // An Auto thread needs the decision model; the model it routes to is
+        // always an allowed one.
+        let (provider, model) = if thread.auto_route {
+            let model = self.settings.read().await.decision.model.clone();
+            (self.provider_for_model(&model)?, model)
+        } else {
+            (thread.provider, thread.model)
+        };
+        if !self.settings.read().await.is_model_allowed(&model) {
+            return Err(Error::ModelNotAllowed(model));
         }
-        if let Some(reason) = self.provider_status(&thread.provider).await? {
-            return Err(Error::NotConfigured {
-                provider: thread.provider,
-                reason,
-            });
+        if let Some(reason) = self.provider_status(&provider).await? {
+            return Err(Error::NotConfigured { provider, reason });
         }
         let token = CancellationToken::new();
         let mut running = self.running.lock().unwrap();
@@ -369,10 +412,26 @@ impl Harness {
         token: CancellationToken,
         emit: Emit,
     ) -> Message {
+        // In an Auto thread the decision model picks the model once per turn;
+        // every tool round of the turn then stays on it.
+        let route = match self.store.load(thread_id) {
+            Ok(t) if t.auto_route => {
+                emit(ChatEvent::Routing {
+                    thread_id: thread_id.to_string(),
+                });
+                tokio::select! {
+                    r = self.route(&t) => Some(r),
+                    _ = token.cancelled() => None,
+                }
+            }
+            _ => None,
+        };
         let mut round = 0;
         loop {
             round += 1;
-            let mut message = self.model_call(thread_id, &token, &emit).await;
+            let mut message = self
+                .model_call(thread_id, &token, &emit, route.as_ref())
+                .await;
 
             // Tool calls in a usable reply. Results are always saved with the
             // reply, even when the tools are not run, because the API rejects
@@ -479,6 +538,7 @@ impl Harness {
         thread_id: &str,
         token: &CancellationToken,
         emit: &Emit,
+        route: Option<&RouteDecision>,
     ) -> Message {
         let message_id = Uuid::new_v4().to_string();
         let thread = match self.store.load(thread_id) {
@@ -492,16 +552,34 @@ impl Harness {
                 return m;
             }
         };
+        // What this call runs on: the routed model, or the thread's own.
+        let (provider, model, effort) = match route {
+            Some(r) => match self.provider_for_model(&r.model) {
+                Ok(p) => (p, r.model.clone(), Some(r.effort)),
+                Err(_) => (thread.provider.clone(), thread.model.clone(), None),
+            },
+            None => (thread.provider.clone(), thread.model.clone(), None),
+        };
         emit(ChatEvent::Started {
             thread_id: thread_id.to_string(),
             message_id: message_id.clone(),
-            model: thread.model.clone(),
+            model: model.clone(),
+            route: route.cloned(),
         });
 
         let mut partial = Partial::default();
-        let outcome = tokio::select! {
-            r = self.generate(&thread, thread_id, &message_id, emit, &mut partial) => r,
-            _ = token.cancelled() => Err(Error::Cancelled),
+        let target = Target {
+            provider: &provider,
+            model: &model,
+            effort,
+        };
+        let outcome = if token.is_cancelled() {
+            Err(Error::Cancelled)
+        } else {
+            tokio::select! {
+                r = self.generate(&thread, &target, &message_id, emit, &mut partial) => r,
+                _ = token.cancelled() => Err(Error::Cancelled),
+            }
         };
 
         let mut message = Message {
@@ -509,13 +587,14 @@ impl Harness {
             role: Role::Assistant,
             parts: Vec::new(),
             created_at: Utc::now(),
-            provider: Some(thread.provider.clone()),
-            model: Some(thread.model.clone()),
+            provider: Some(provider.clone()),
+            model: Some(model.clone()),
             raw: None,
             stop_reason: None,
             usage: None,
             error: None,
             from_thread: None,
+            route: route.cloned(),
         };
         match outcome {
             Ok(c) => {
@@ -576,23 +655,31 @@ impl Harness {
     async fn generate(
         &self,
         thread: &Thread,
-        thread_id: &str,
+        target: &Target<'_>,
         message_id: &str,
         emit: &Emit,
         partial: &mut Partial,
     ) -> Result<Completion> {
-        let provider = self.registry.get(&thread.provider)?;
-        let settings = self.settings.read().await.provider(&thread.provider);
-        let tools = if self.settings.read().await.thread_tools {
+        let thread_id = thread.id.as_str();
+        let provider = self.registry.get(target.provider)?;
+        let all = self.settings.read().await.clone();
+        let settings = all.provider(target.provider);
+        let mut tools = if all.thread_tools {
             tool_specs(thread.is_primary())
         } else {
             Vec::new()
         };
+        if all.decision.decide_tool {
+            tools.push(decide_spec());
+        }
         let request = ChatRequest {
-            model: thread.model.clone(),
+            model: target.model.to_string(),
             system: thread.system_prompt.clone(),
             messages: thread.history().cloned().collect(),
             tools,
+            effort: target.effort,
+            output_schema: None,
+            max_tokens: None,
         };
         let mut stream = provider.stream(&settings, request).await?;
         let (tid, mid) = (thread_id.to_string(), message_id.to_string());
@@ -628,6 +715,13 @@ impl Harness {
             "stream ended without a completed reply".into(),
         ))
     }
+}
+
+/// The provider, model and effort one model call runs on.
+struct Target<'a> {
+    provider: &'a str,
+    model: &'a str,
+    effort: Option<crate::provider::Effort>,
 }
 
 /// What has streamed so far, kept so a failed or stopped turn still shows it.

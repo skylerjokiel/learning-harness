@@ -26,6 +26,7 @@ export const api = {
   renameThread: (id: string, title: string) => call<Thread>("rename_thread", { id, title }),
   setThreadModel: (id: string, provider: string, model: string) =>
     call<Thread>("set_thread_model", { id, provider, model }),
+  setThreadAutoRoute: (id: string, on: boolean) => call<Thread>("set_thread_auto_route", { id, on }),
   setSystemPrompt: (id: string, prompt: string | null) =>
     call<Thread>("set_system_prompt", { id, prompt }),
   sendMessage: (threadId: string, text: string) =>

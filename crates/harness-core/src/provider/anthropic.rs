@@ -236,7 +236,10 @@ pub fn build_body(request: &ChatRequest, fallbacks: bool) -> Value {
 
     let mut body = Map::new();
     body.insert("model".into(), json!(request.model));
-    body.insert("max_tokens".into(), json!(MAX_TOKENS));
+    body.insert(
+        "max_tokens".into(),
+        json!(request.max_tokens.unwrap_or(MAX_TOKENS)),
+    );
     body.insert("stream".into(), json!(true));
     // Adaptive thinking with readable summaries, so the UI can show reasoning
     // as it streams instead of a long silent pause.
@@ -249,6 +252,19 @@ pub fn build_body(request: &ChatRequest, fallbacks: bool) -> Value {
     }
     if fallbacks {
         body.insert("fallbacks".into(), json!("default"));
+    }
+    let mut output_config = Map::new();
+    if let Some(effort) = request.effort {
+        output_config.insert("effort".into(), json!(effort.as_str()));
+    }
+    if let Some(schema) = &request.output_schema {
+        output_config.insert(
+            "format".into(),
+            json!({ "type": "json_schema", "schema": schema }),
+        );
+    }
+    if !output_config.is_empty() {
+        body.insert("output_config".into(), Value::Object(output_config));
     }
     if !request.tools.is_empty() {
         let tools: Vec<Value> = request
@@ -678,6 +694,30 @@ mod tests {
     }
 
     #[test]
+    fn body_output_config() {
+        let req = ChatRequest {
+            model: "claude-haiku-5-5".into(),
+            messages: vec![Message::user("pick")],
+            ..Default::default()
+        };
+        let body = build_body(&req, false);
+        assert!(body.get("output_config").is_none());
+        assert_eq!(body["max_tokens"], MAX_TOKENS);
+
+        let req = ChatRequest {
+            effort: Some(crate::provider::Effort::Low),
+            output_schema: Some(json!({"type": "object"})),
+            max_tokens: Some(2048),
+            ..req
+        };
+        let body = build_body(&req, false);
+        assert_eq!(body["output_config"]["effort"], "low");
+        assert_eq!(body["output_config"]["format"]["type"], "json_schema");
+        assert_eq!(body["output_config"]["format"]["schema"]["type"], "object");
+        assert_eq!(body["max_tokens"], 2048);
+    }
+
+    #[test]
     fn body_replays_raw_and_merges_roles() {
         let mut a = Message::user("");
         a.role = Role::Assistant;
@@ -696,7 +736,7 @@ mod tests {
                 Message::user("two"),
                 Message::user("three"),
             ],
-            tools: vec![],
+            ..Default::default()
         };
         let body = build_body(&req, true);
         assert_eq!(body["system"], "be brief");
@@ -788,6 +828,7 @@ mod tests {
             system: None,
             messages: vec![results, inbound],
             tools: crate::tools::tool_specs(true),
+            ..Default::default()
         };
         let body = build_body(&req, false);
         let names: Vec<&str> = body["tools"]

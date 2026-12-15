@@ -4,6 +4,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::decision::RouteDecision;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
@@ -80,6 +82,10 @@ pub struct Message {
     /// Set on a user-role message that another thread sent here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_thread: Option<ThreadRef>,
+    /// On a reply in an Auto thread: which tier the decision model picked
+    /// and why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<RouteDecision>,
 }
 
 /// Why another thread put a message in this one.
@@ -122,6 +128,7 @@ impl Message {
             usage: None,
             error: None,
             from_thread: None,
+            route: None,
         }
     }
 
@@ -179,6 +186,10 @@ pub struct Thread {
     /// other threads can see what it is doing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    /// Auto mode: the decision model picks the model for each turn, and
+    /// `model` is only used when Auto is turned off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_route: bool,
     pub messages: Vec<Message>,
 }
 
@@ -197,6 +208,7 @@ impl Thread {
             system_prompt: None,
             parent_id: None,
             status: None,
+            auto_route: false,
             messages: Vec::new(),
         }
     }
@@ -228,6 +240,7 @@ impl Thread {
             message_count: self.messages.len(),
             parent_id: self.parent_id.clone(),
             status: self.status.clone(),
+            auto_route: self.auto_route,
             last_reply,
         }
     }
@@ -252,6 +265,8 @@ pub struct ThreadSummary {
     pub parent_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_route: bool,
     /// The start of the latest assistant reply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_reply: Option<String>,

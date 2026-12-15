@@ -20,7 +20,11 @@
 //! * [`tools`]: the coordination tools. Primary (top-level) threads see a
 //!   status board of the other primaries, message them, and start
 //!   sub-threads; a primary and its sub-threads share a [`log`].
+//! * [`decision`]: the decision model. A small, fast model that picks which
+//!   model tier each turn of an *Auto* thread runs on, and that agents can
+//!   ask for quick judgment calls through the `decide` tool.
 
+pub mod decision;
 pub mod error;
 pub mod harness;
 pub mod log;
@@ -30,9 +34,10 @@ pub mod store;
 pub mod thread;
 pub mod tools;
 
+pub use decision::{DecisionSettings, RouteDecision, Tier};
 pub use error::{Error, Result};
 pub use harness::Harness;
-pub use provider::{ChatRequest, ModelInfo, Provider, ProviderRegistry, StreamEvent};
+pub use provider::{ChatRequest, Effort, ModelInfo, Provider, ProviderRegistry, StreamEvent};
 pub use settings::Settings;
 pub use store::ThreadStore;
 pub use thread::{InboundKind, Message, Part, Role, Thread, ThreadRef, ThreadSummary};

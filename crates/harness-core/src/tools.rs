@@ -64,6 +64,31 @@ fn spec(name: &str, description: &str, properties: Value, required: &[&str]) -> 
     }
 }
 
+/// The `decide` tool: hand a judgment call to the decision model.
+pub fn decide_spec() -> ToolSpec {
+    spec(
+        crate::decision::DECIDE,
+        "Hand a judgment call to a separate model and get back a choice, a confidence and a \
+         reason. depth \"quick\" asks a small, fast, cheap model: use it for routine choices \
+         (which file to look at first, whether a result looks done, how to phrase or classify \
+         something) instead of deliberating at length yourself. depth \"careful\" asks the \
+         most capable model allowed: use it for a second opinion on hard or high-stakes \
+         choices. The other model sees only what you pass, so put the facts it needs in \
+         context.",
+        json!({
+            "question": {"type": "string"},
+            "options": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Choices to pick from. Leave out for an open answer.",
+            },
+            "context": {"type": "string", "description": "Facts the decision needs."},
+            "depth": {"type": "string", "enum": ["quick", "careful"]},
+        }),
+        &["question", "depth"],
+    )
+}
+
 /// The tools offered to a primary thread or to a sub-thread.
 pub fn tool_specs(primary: bool) -> Vec<ToolSpec> {
     let mut tools = Vec::new();
@@ -186,6 +211,7 @@ impl Harness {
             POST_TO_LOG => self.tool_post(cx, input).await,
             READ_LOG => self.tool_read_log(cx, input),
             SET_STATUS => self.tool_set_status(cx, input).await,
+            crate::decision::DECIDE => self.tool_decide(input).await,
             other => Err(format!("{other} is not available in this thread")),
         };
         let (content, is_error) = match result {
@@ -206,7 +232,7 @@ impl Harness {
             json!({
                 "thread_id": t.id,
                 "title": t.title,
-                "model": t.model,
+                "model": if t.auto_route { "auto" } else { t.model.as_str() },
                 "working": self.is_running(&t.id),
                 "status": t.status,
                 "latest_reply": t.last_reply,
@@ -295,6 +321,7 @@ impl Harness {
         let title = nonempty(input, "title")?;
         let task = nonempty(input, "task")?;
         let mut sub = Thread::new(&cx.thread.provider, &cx.thread.model);
+        sub.auto_route = cx.thread.auto_route;
         sub.title = excerpt(title, 48);
         if sub.title.is_empty() {
             sub.title = DEFAULT_TITLE.into();
@@ -561,7 +588,7 @@ fn nonempty<'a>(input: &'a Value, key: &str) -> Result<&'a str, String> {
 }
 
 /// One message as a line of plain-text transcript, for `read_thread`.
-fn transcript_line(m: &Message) -> String {
+pub(crate) fn transcript_line(m: &Message) -> String {
     let mut pieces = Vec::new();
     for p in &m.parts {
         match p {

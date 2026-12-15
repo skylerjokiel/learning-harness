@@ -94,6 +94,15 @@ async fn set_thread_model(
 }
 
 #[tauri::command]
+async fn set_thread_auto_route(
+    harness: HarnessState<'_>,
+    id: String,
+    on: bool,
+) -> CmdResult<Thread> {
+    harness.set_thread_auto_route(&id, on).await.map_err(err)
+}
+
+#[tauri::command]
 async fn set_system_prompt(
     harness: HarnessState<'_>,
     id: String,
@@ -149,6 +158,7 @@ pub fn run() {
             delete_thread,
             rename_thread,
             set_thread_model,
+            set_thread_auto_route,
             set_system_prompt,
             send_message,
             stop_generation,

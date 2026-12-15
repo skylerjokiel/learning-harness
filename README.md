@@ -18,6 +18,9 @@ models, ...) can be added without touching the rest of the app.
 - Threads working together (see below): a status board of the other primary
   threads, sub-threads a primary can start, a shared log per family, and a
   cap on automatic wake-ups so threads can't run away talking to each other
+- A decision model (see below): Auto threads let a small, fast model pick
+  the model and effort for each turn, and agents can hand it judgment calls
+  with the `decide` tool
 
 ## Run it
 
@@ -50,9 +53,11 @@ crates/harness-core/   the harness, no GUI code
   src/store.rs           one JSON file per thread
   src/settings.rs        API keys, default model, default system prompt
   src/tools.rs           the thread tools (status board, sub-threads, log)
+  src/decision.rs        the decision model: Auto routing and the decide tool
   src/log.rs             the shared log, one JSONL file per family
   tests/harness_e2e.rs   end-to-end tests against a fake local API
   tests/thread_messaging.rs  sub-threads, family boundaries, the wake-up cap
+  tests/decision_model.rs    routing, the allowlist, fallbacks, decide tool
 src-tauri/             Tauri app: commands that call harness-core, and a
                        `chat-event` event that streams replies to the window
 src/                   React UI (sidebar, chat view, composer, settings)
@@ -101,6 +106,38 @@ Settings). When it runs out, messages are still delivered but nothing else
 starts, and the sender is told so. Set it to 0 to stop all automatic turns,
 or turn the thread tools off entirely.
 
+### The decision model
+
+A small, fast model (Haiku 5.5 at low effort by default) makes quick calls so
+the expensive models only run when they are worth it. It lives in
+`crates/harness-core/src/decision.rs` and works in two ways.
+
+**Auto threads.** Pick *Auto* in a thread's model picker (new threads start
+in Auto; change that in Settings). Before each turn the harness sends the
+decision model the last few messages and asks, through structured output,
+which tier the reply needs:
+
+| Tier | Default model | Effort | For |
+|---|---|---|---|
+| Fast | Haiku 5.5 | low | greetings, quick answers, routine tool use |
+| Balanced | Sonnet 5.5 | medium | everyday work |
+| Smart | Opus 5.5 | high | hard reasoning, design, debugging, high stakes |
+
+The whole turn, tool rounds included, runs on that model and effort. The
+reply shows a chip with the tier, model, effort and the decision model's
+reason. The allowed-models list always wins: a tier whose model isn't
+allowed runs on the nearest allowed tier's model (with the tier's effort),
+and the chip says so. If the decision model fails, the balanced tier runs.
+
+**The `decide` tool.** Every agent gets a `decide` tool: a question, optional
+options, context, and a depth. `quick` asks the decision model; `careful`
+asks the Smart tier's model for a second opinion. It returns
+`{choice, confidence, reason, model}`; with options, the choice is
+constrained to one of them by the schema.
+
+Tiers, the decision model, and both switches are in Settings > Decision
+model.
+
 ### Claude request settings
 
 - Models: Opus 5.5, Sonnet 5.5, Haiku 5.5 and Fable 5.2 are all listed.
@@ -110,6 +147,9 @@ or turn the thread tools off entirely.
 - `thinking: {type: "adaptive", display: "summarized"}`, so reasoning streams
   as readable text instead of a silent pause.
 - `max_tokens: 64000`, streamed.
+- `output_config.effort` when a turn is routed (the tier's effort), and
+  `output_config.format` (JSON schema) for decision-model calls. Unrouted
+  turns leave effort at the model's default.
 - Server-side fallbacks (`fallbacks: "default"`, beta
   `server-side-fallback-2026-07-01`) on models that support them: if a
   safety classifier declines a request, the API continues it on a fallback

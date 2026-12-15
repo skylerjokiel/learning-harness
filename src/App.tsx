@@ -97,10 +97,17 @@ export default function App() {
         refreshThreads();
         return;
       }
+      if (e.type === "routing") {
+        setLive((l) => ({
+          ...l,
+          [e.thread_id]: { messageId: "", model: "", text: "", thinking: "", notices: [], routing: true },
+        }));
+        return;
+      }
       setLive((l) => {
         const cur: LiveReply =
           e.type === "started"
-            ? { messageId: e.message_id, model: e.model, text: "", thinking: "", notices: [] }
+            ? { messageId: e.message_id, model: e.model, route: e.route, text: "", thinking: "", notices: [] }
             : (l[e.thread_id] ?? { messageId: e.message_id, model: "", text: "", thinking: "", notices: [] });
         const next = { ...cur };
         if (e.type === "text_delta") next.text += e.text;
@@ -211,6 +218,7 @@ export default function App() {
           onSend={send}
           onStop={() => active && api.stopGeneration(active.id).catch(report)}
           onModelChange={(p, m) => active && api.setThreadModel(active.id, p, m).then(updateActive).catch(report)}
+          onAutoRoute={() => active && api.setThreadAutoRoute(active.id, true).then(updateActive).catch(report)}
           onSystemPrompt={(s) => active && api.setSystemPrompt(active.id, s).then(updateActive).catch(report)}
         />
       </main>

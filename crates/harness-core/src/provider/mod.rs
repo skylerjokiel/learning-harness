@@ -50,8 +50,34 @@ pub struct ToolSpec {
     pub input_schema: serde_json::Value,
 }
 
+/// How hard the model should think: a provider-neutral dial between speed
+/// and cost on one end and depth on the other. Providers that have no such
+/// setting ignore it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    Low,
+    Medium,
+    High,
+    #[serde(rename = "xhigh")]
+    XHigh,
+    Max,
+}
+
+impl Effort {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Effort::Low => "low",
+            Effort::Medium => "medium",
+            Effort::High => "high",
+            Effort::XHigh => "xhigh",
+            Effort::Max => "max",
+        }
+    }
+}
+
 /// What the harness asks a provider for: one assistant turn given the history.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ChatRequest {
     pub model: String,
     pub system: Option<String>,
@@ -60,6 +86,13 @@ pub struct ChatRequest {
     pub messages: Vec<Message>,
     /// Tools offered to the model. Empty means none.
     pub tools: Vec<ToolSpec>,
+    /// Thinking depth. `None` leaves it to the provider's default.
+    pub effort: Option<Effort>,
+    /// JSON Schema the reply's text must follow (structured output). Used by
+    /// the decision model; `None` for normal chat.
+    pub output_schema: Option<serde_json::Value>,
+    /// Cap on output tokens. `None` uses the provider's default.
+    pub max_tokens: Option<u32>,
 }
 
 /// The finished assistant turn, returned as the last event of a stream.

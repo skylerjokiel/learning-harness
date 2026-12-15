@@ -25,6 +25,46 @@ export interface Usage {
   output_tokens: number;
 }
 
+/** How hard a model thinks: speed and cost versus depth. */
+export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
+export const EFFORTS: Effort[] = ["low", "medium", "high", "xhigh", "max"];
+
+/** How capable (and costly) a model a turn needs. */
+export type Tier = "fast" | "balanced" | "smart";
+export const TIERS: Tier[] = ["fast", "balanced", "smart"];
+
+/** Why a reply in an Auto thread ran on the model it ran on. */
+export interface RouteDecision {
+  tier: Tier;
+  /** The model the reply ran on. */
+  model: string;
+  effort: Effort;
+  reason: string;
+  /** The tier's own model, when it isn't allowed and another ran instead. */
+  wanted_model?: string;
+  /** The decision model; missing when it failed and the balanced tier ran. */
+  decided_by?: string;
+  usage?: Usage;
+}
+
+export interface TierTarget {
+  model: string;
+  effort: Effort;
+}
+
+export interface DecisionSettings {
+  /** The model that makes decisions. Should be fast and cheap. */
+  model: string;
+  effort: Effort;
+  fast: TierTarget;
+  balanced: TierTarget;
+  smart: TierTarget;
+  /** New threads start in Auto mode. */
+  auto_route_new_threads: boolean;
+  /** Offer agents the decide tool. */
+  decide_tool: boolean;
+}
+
 export interface Message {
   id: string;
   role: Role;
@@ -37,6 +77,8 @@ export interface Message {
   error?: string;
   /** Set on a message another thread sent here. */
   from_thread?: ThreadRef;
+  /** Set on a reply in an Auto thread: the decision model's pick. */
+  route?: RouteDecision;
 }
 
 /** Parts of the message, if it carries only tool results. */
@@ -55,6 +97,8 @@ export interface Thread {
   parent_id?: string;
   /** One line the thread's model keeps up to date. */
   status?: string;
+  /** Auto mode: the decision model picks the model for each turn. */
+  auto_route?: boolean;
   messages: Message[];
 }
 
@@ -67,6 +111,7 @@ export interface ThreadSummary {
   message_count: number;
   parent_id?: string;
   status?: string;
+  auto_route?: boolean;
   /** Start of the latest assistant reply. */
   last_reply?: string;
 }
@@ -114,13 +159,16 @@ export interface Settings {
   thread_tools: boolean;
   /** How many times threads may wake each other per message from the user. */
   max_wakeups_per_chain: number;
+  /** The decision model: routing for Auto threads and the decide tool. */
+  decision: DecisionSettings;
 }
 
 export const isAllowed = (s: Settings | null, model: string) =>
   !s || s.allowed_models.length === 0 || s.allowed_models.includes(model);
 
 export type ChatEvent =
-  | { type: "started"; thread_id: string; message_id: string; model: string }
+  | { type: "routing"; thread_id: string }
+  | { type: "started"; thread_id: string; message_id: string; model: string; route?: RouteDecision }
   | { type: "text_delta"; thread_id: string; message_id: string; text: string }
   | { type: "thinking_delta"; thread_id: string; message_id: string; text: string }
   | { type: "notice"; thread_id: string; message_id: string; message: string }

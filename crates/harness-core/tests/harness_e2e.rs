@@ -119,6 +119,7 @@ async fn two_turns_stream_persist_and_replay() {
     let mut settings = Settings::default();
     settings.allowed_models.clear(); // allow every model
     settings.default_model = "claude-opus-5-5".into();
+    settings.decision.auto_route_new_threads = false; // see decision_model.rs
     settings.providers.insert(
         "anthropic".into(),
         ProviderSettings {
@@ -187,6 +188,7 @@ async fn api_error_becomes_failed_message() {
     let dir = tempfile::tempdir().unwrap();
     let h = Arc::new(Harness::open(dir.path(), ProviderRegistry::with_defaults()).unwrap());
     let mut settings = Settings::default();
+    settings.decision.auto_route_new_threads = false;
     settings.providers.insert(
         "anthropic".into(),
         ProviderSettings {

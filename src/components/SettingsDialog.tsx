@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { isAllowed, type ProviderStatus, type Settings } from "../types";
+import { EFFORTS, TIERS, isAllowed, type DecisionSettings, type Effort, type ProviderStatus, type Settings } from "../types";
 
 interface Props {
   settings: Settings;
@@ -14,12 +14,31 @@ export function SettingsDialog({ settings, providers, onClose, onSave }: Props) 
   const allModels = providers.flatMap((p) => p.models);
 
   const setAllowed = (allowed: string[]) =>
-    setDraft((d) => ({
-      ...d,
-      allowed_models: allowed,
-      // Keep the default pointing at an allowed model.
-      default_model: isAllowed({ ...d, allowed_models: allowed }, d.default_model) ? d.default_model : allowed[0],
-    }));
+    setDraft((d) => {
+      const next = { ...d, allowed_models: allowed };
+      return {
+        ...next,
+        // Keep the default and decision models pointing at allowed models.
+        default_model: isAllowed(next, d.default_model) ? d.default_model : allowed[0],
+        decision: { ...d.decision, model: isAllowed(next, d.decision.model) ? d.decision.model : allowed[0] },
+      };
+    });
+
+  const setDecision = (patch: Partial<DecisionSettings>) =>
+    setDraft((d) => ({ ...d, decision: { ...d.decision, ...patch } }));
+
+  const modelOptions = (allowedOnly: boolean) =>
+    allModels.map((m) => (
+      <option key={m.id} value={m.id} disabled={allowedOnly && !isAllowed(draft, m.id)}>
+        {m.display_name}
+        {isAllowed(draft, m.id) ? "" : allowedOnly ? " (not allowed)" : " (not allowed)"}
+      </option>
+    ));
+  const effortOptions = EFFORTS.map((e) => (
+    <option key={e} value={e}>
+      {e} effort
+    </option>
+  ));
 
   const setProvider = (id: string, field: "api_key" | "base_url", value: string) =>
     setDraft((d) => ({
@@ -121,6 +140,56 @@ export function SettingsDialog({ settings, providers, onClose, onSave }: Props) 
           </p>
         </fieldset>
 
+        <fieldset>
+          <legend>Decision model</legend>
+          <p className="muted small">
+            A small, fast model that makes quick calls so the expensive models only run when they're worth it. In an
+            Auto thread it picks a tier for each turn. Agents can also ask it with the decide tool.
+          </p>
+          <label>
+            Decision model
+            <div className="row">
+              <select value={draft.decision.model} onChange={(e) => setDecision({ model: e.target.value })}>
+                {modelOptions(true)}
+              </select>
+              <select
+                value={draft.decision.effort}
+                onChange={(e) => setDecision({ effort: e.target.value as Effort })}
+              >
+                {effortOptions}
+              </select>
+            </div>
+          </label>
+          <div className="tier-grid">
+            {TIERS.map((t) => (
+              <TierRow
+                key={t}
+                name={t}
+                target={draft.decision[t]}
+                modelOptions={modelOptions(false)}
+                effortOptions={effortOptions}
+                onChange={(target) => setDecision({ [t]: target })}
+              />
+            ))}
+          </div>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={draft.decision.auto_route_new_threads}
+              onChange={(e) => setDecision({ auto_route_new_threads: e.target.checked })}
+            />
+            Start new threads in Auto
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={draft.decision.decide_tool}
+              onChange={(e) => setDecision({ decide_tool: e.target.checked })}
+            />
+            Give agents the decide tool (quick: decision model; careful: the Smart tier)
+          </label>
+        </fieldset>
+
         <label>
           Default system prompt
           <textarea
@@ -168,5 +237,39 @@ export function SettingsDialog({ settings, providers, onClose, onSave }: Props) 
         </div>
       </div>
     </div>
+  );
+}
+
+const TIER_HINTS = {
+  fast: "Fast: greetings, quick answers, routine tool use",
+  balanced: "Balanced: everyday work",
+  smart: "Smart: hard reasoning, design, high stakes",
+} as const;
+
+function TierRow({
+  name,
+  target,
+  modelOptions,
+  effortOptions,
+  onChange,
+}: {
+  name: keyof typeof TIER_HINTS;
+  target: { model: string; effort: Effort };
+  modelOptions: React.ReactNode;
+  effortOptions: React.ReactNode;
+  onChange: (t: { model: string; effort: Effort }) => void;
+}) {
+  return (
+    <>
+      <span className="tier-name small" title={TIER_HINTS[name]}>
+        {TIER_HINTS[name].split(":")[0]}
+      </span>
+      <select value={target.model} onChange={(e) => onChange({ ...target, model: e.target.value })}>
+        {modelOptions}
+      </select>
+      <select value={target.effort} onChange={(e) => onChange({ ...target, effort: e.target.value as Effort })}>
+        {effortOptions}
+      </select>
+    </>
   );
 }

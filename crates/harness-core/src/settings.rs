@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::decision::DecisionSettings;
 use crate::provider::anthropic;
 use crate::Result;
 
@@ -43,6 +44,9 @@ pub struct Settings {
     /// delivered but start nothing. 0 turns automatic turns off.
     #[serde(default = "default_max_wakeups")]
     pub max_wakeups_per_chain: u32,
+    /// The decision model: routing for Auto threads and the `decide` tool.
+    #[serde(default)]
+    pub decision: DecisionSettings,
 }
 
 fn yes() -> bool {
@@ -69,6 +73,7 @@ impl Default for Settings {
             allowed_models: default_allowed_models(),
             thread_tools: true,
             max_wakeups_per_chain: DEFAULT_MAX_WAKEUPS,
+            decision: DecisionSettings::default(),
         }
     }
 }
@@ -82,10 +87,14 @@ impl Settings {
         self.allowed_models.is_empty() || self.allowed_models.iter().any(|m| m == model)
     }
 
-    /// Point the default model at an allowed one if it isn't.
+    /// Point the default model and the decision model at allowed ones if
+    /// they aren't.
     pub fn normalize(&mut self) {
         if !self.is_model_allowed(&self.default_model) {
             self.default_model = self.allowed_models[0].clone();
+        }
+        if !self.is_model_allowed(&self.decision.model) {
+            self.decision.model = self.allowed_models[0].clone();
         }
     }
 

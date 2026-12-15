@@ -1,7 +1,7 @@
 import { memo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { isToolResults, type InboundKind, type Message, type Part } from "../types";
+import { isToolResults, type InboundKind, type Message, type Part, type RouteDecision } from "../types";
 
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
   return (
@@ -30,6 +30,35 @@ export function ThinkingBlock({ text, live = false }: { text: string; live?: boo
   );
 }
 
+/** "claude-opus-5-5" -> "Opus 5.5". */
+export const shortModel = (id: string) => {
+  const m = /^claude-([a-z]+)-(\d+)(?:-(\d+))?$/.exec(id);
+  if (!m) return id;
+  return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ""}`;
+};
+
+const TIER_LABELS = { fast: "Fast", balanced: "Balanced", smart: "Smart" } as const;
+
+/** What the decision model picked for a reply in an Auto thread, and why. */
+export function RouteInfo({ route }: { route: RouteDecision }) {
+  return (
+    <div className="route-info">
+      <span className={`route-chip tier-${route.tier}`} title={route.decided_by ? `Decided by ${route.decided_by}` : ""}>
+        Auto → {TIER_LABELS[route.tier]} · {shortModel(route.model)} · {route.effort} effort
+      </span>
+      <span className="route-reason">
+        {route.reason}
+        {route.wanted_model && (
+          <>
+            {" "}
+            ({shortModel(route.wanted_model)} isn't allowed, so {shortModel(route.model)} ran.)
+          </>
+        )}
+      </span>
+    </div>
+  );
+}
+
 type ToolResult = Extract<Part, { type: "tool_result" }>;
 
 interface MessageProps {
@@ -50,6 +79,18 @@ const TOOL_LABELS: Record<string, string> = {
   post_to_log: "Posted to the log",
   read_log: "Read the log",
   set_status: "Set status",
+  decide: "Asked the decision model",
+};
+
+/** The decide tool's answer, if the result parses. */
+const decision = (result?: ToolResult) => {
+  if (!result || result.is_error) return null;
+  try {
+    const v = JSON.parse(result.content);
+    return typeof v.choice === "string" ? (v as { choice: string; confidence?: string; reason?: string; model?: string; depth?: string }) : null;
+  } catch {
+    return null;
+  }
 };
 
 const INBOUND_LABELS: Record<InboundKind, string> = {
@@ -62,7 +103,7 @@ const INBOUND_LABELS: Record<InboundKind, string> = {
 /** The free-text argument worth showing for each tool. */
 const shownText = (call: Extract<Part, { type: "tool_call" }>) => {
   const i = call.input;
-  const v = i.message ?? i.task ?? i.text ?? i.status;
+  const v = i.message ?? i.task ?? i.text ?? i.status ?? i.question;
   return typeof v === "string" ? v : null;
 };
 
@@ -90,6 +131,7 @@ function ToolCallView({
   const message = shownText(call);
   const spawnedTitle = call.name === "spawn_subthread" && typeof call.input.title === "string" ? call.input.title : null;
   const status = !result ? "running" : result.is_error ? "error" : "ok";
+  const answer = call.name === "decide" ? decision(result) : null;
   return (
     <div className={`tool ${status}`}>
       <div className="tool-head">
@@ -101,11 +143,22 @@ function ToolCallView({
           <ThreadLink id={target} title={titles.get(target) ?? "a deleted thread"} onOpen={onOpenThread} />
         )}
         {spawnedTitle && <strong>{spawnedTitle}</strong>}
+        {call.name === "decide" && (
+          <span className="muted">({call.input.depth === "careful" ? "careful" : "quick"})</span>
+        )}
         <button className="link tool-toggle" onClick={() => setOpen((o) => !o)}>
           {open ? "Hide details" : "Details"}
         </button>
       </div>
       {message && <div className="tool-message">{message}</div>}
+      {answer && (
+        <div className="tool-result decision">
+          <strong>{answer.choice}</strong>
+          {answer.confidence && <span className="muted"> · {answer.confidence} confidence</span>}
+          {answer.model && <span className="muted"> · {shortModel(answer.model)}</span>}
+          {answer.reason && <div>{answer.reason}</div>}
+        </div>
+      )}
       {result && (result.is_error || ["send_to_primary", "spawn_subthread", "ask_primary"].includes(call.name)) && (
         <div className="tool-result">{result.content}</div>
       )}
@@ -148,6 +201,7 @@ export function MessageView({ message, results, titles, onOpenThread }: MessageP
           {message.stop_reason === "max_tokens" && <span className="muted"> · hit max tokens</span>}
         </div>
       )}
+      {!isUser && message.route && <RouteInfo route={message.route} />}
       {message.parts.map((p, i) =>
         p.type === "thinking" ? (
           <ThinkingBlock key={i} text={p.text} />
