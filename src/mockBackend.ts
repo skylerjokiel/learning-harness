@@ -269,10 +269,14 @@ function mockTurn(thread: Thread, chain: string, byUser: boolean) {
       byUser,
       [{ name: "post_to_log", input: { text: `Picked up the task; working on it.` } }],
       "I have a task from my primary thread. I'll note it in the log first.",
-      `Done. This is the browser mock, so the result is canned; in the real app ${thread.model} would work on: "${text}"`,
+      `Done. This is the browser mock, so the result is canned; in the real app ${thread.model} would work on: "${text}"\n\n` +
+        `1. First finding: a canned paragraph that stands in for a real answer, long enough to show how a sub-thread's reply looks in its primary.\n` +
+        `2. Second finding: more canned text, because real sub-thread replies are often several paragraphs of notes, lists and caveats.\n` +
+        `3. Third finding: the primary shows only the start of this reply until you expand it.\n\n` +
+        `Open questions: none from the mock.`,
     );
   }
-  if (from?.kind === "subthread_result") return done(`"${from.title}" reported back.`, `**${from.title}** finished:\n\n> ${text}`);
+  if (from?.kind === "subthread_result") return done(`"${from.title}" reported back.`, `**${from.title}** finished. Its result is above.`);
   if (from?.kind === "ask") return done(`"${from.title}" has a question.`, `**${from.title}** asked: "${text}". Noted.`);
   if (from?.kind === "message") {
     if (text.startsWith("Answer from")) return done("A reply to my message.", `**${from.title}** replied:\n\n> ${text}`);

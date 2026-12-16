@@ -119,6 +119,28 @@ function ToolCallView({
   );
 }
 
+/** Longer than this (or more lines than COLLAPSED_LINES) starts collapsed. */
+const COLLAPSE_CHARS = 280;
+const COLLAPSED_LINES = 3;
+
+/**
+ * A message from another thread. Replies from sub-threads start collapsed to
+ * their first few lines, so a primary with several sub-threads stays readable.
+ */
+function InboundText({ text, collapsible }: { text: string; collapsible: boolean }) {
+  const long = collapsible && (text.length > COLLAPSE_CHARS || text.split("\n").length > COLLAPSED_LINES);
+  const [open, setOpen] = useState(false);
+  if (!long) return <div className="inbound-text">{text}</div>;
+  return (
+    <>
+      <div className={`inbound-text ${open ? "" : "collapsed"}`}>{text}</div>
+      <button className="link inbound-toggle" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        {open ? "Show less" : "Show full reply"}
+      </button>
+    </>
+  );
+}
+
 export function MessageView({ message, results, titles, onOpenThread }: MessageProps) {
   if (isToolResults(message)) return null;
   const from = message.from_thread;
@@ -129,7 +151,10 @@ export function MessageView({ message, results, titles, onOpenThread }: MessageP
           {INBOUND_LABELS[from.kind] ?? "From"}{" "}
           <ThreadLink id={from.id} title={titles.get(from.id) ?? from.title} onOpen={onOpenThread} />
         </div>
-        <div className="inbound-text">{message.parts.map((p) => (p.type === "text" ? p.text : "")).join("")}</div>
+        <InboundText
+          text={message.parts.map((p) => (p.type === "text" ? p.text : "")).join("")}
+          collapsible={from.kind === "subthread_result" || from.kind === "ask"}
+        />
       </div>
     );
   }

@@ -165,6 +165,10 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .log-text { overflow-wrap: anywhere; }
 .msg.inbound { border-left: 3px solid var(--accent); padding: 6px 12px; background: var(--panel); border-radius: 0 10px 10px 0; }
 .inbound-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.inbound-text.collapsed {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden;
+}
+.inbound-toggle { font-size: 12.5px; margin-top: 4px; }
 
 .thinking { margin-bottom: 6px; }
 .thinking-toggle { border: none; background: none; padding: 0; color: var(--muted); font-size: 12px; }
