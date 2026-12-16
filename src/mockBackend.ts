@@ -46,6 +46,9 @@ let settings: Settings = {
   thread_tools: true,
   max_wakeups_per_chain: 5,
   decision: {
+    backend: "model",
+    decisions_model: "typesafe/jev-1.14",
+    decisions_api: {},
     model: "claude-haiku-5-5",
     effort: "low",
     fast: { model: "claude-haiku-5-5", effort: "low" },
@@ -77,6 +80,9 @@ function mockRoute(text: string): RouteDecision {
     tier = "fast";
     reason = "Short, simple message; a quick answer is enough.";
   }
+  const jev = d.backend === "decisions_api";
+  const confidence = jev ? (tier === "balanced" ? 0.64 : 0.88) : undefined;
+  if (jev) reason = `Picked with ${tier === "balanced" ? 71 : 93}% probability.`;
   const want = d[tier];
   const model = isAllowed(settings, want.model)
     ? want.model
@@ -87,8 +93,9 @@ function mockRoute(text: string): RouteDecision {
     effort: want.effort,
     reason,
     wanted_model: model === want.model ? undefined : want.model,
-    decided_by: d.model,
-    usage: { input_tokens: 310, output_tokens: 24 },
+    decided_by: jev ? `${d.decisions_model}-20261014` : d.model,
+    confidence,
+    usage: jev ? { input_tokens: 180, output_tokens: 1 } : { input_tokens: 310, output_tokens: 24 },
   };
 }
 
@@ -257,6 +264,16 @@ function runTool(thread: Thread, chain: string, call: Call): string {
       log(family(thread), thread, "status", i.status);
       return "Status updated.";
     case "decide":
+      if (settings.decision.backend === "decisions_api" && Array.isArray(call.input.options) && call.input.depth !== "careful")
+        return JSON.stringify({
+          choice: call.input.options[0],
+          confidence: 0.82,
+          probabilities: Object.fromEntries(
+            (call.input.options as string[]).map((o, i) => [o, i === 0 ? 0.87 : 0.13 / (call.input.options as string[]).length]),
+          ),
+          model: `${settings.decision.decisions_model}-20261014`,
+          depth: "quick",
+        });
       return JSON.stringify({
         choice: Array.isArray(call.input.options) ? call.input.options[0] : "yes",
         confidence: "medium",
@@ -367,11 +384,11 @@ function mockTurn(thread: Thread, chain: string, byUser: boolean) {
       [
         {
           name: "decide",
-          input: { question: text, options: ["Ship it now", "Wait for more testing"], depth: "quick" },
+          input: { question: text, options: ["Yes, go ahead", "No, hold off"], depth: "quick" },
         },
       ],
       "This is a judgment call. I'll ask the decision model rather than deliberate at length.",
-      "The decision model says **ship it now**. (Canned by the browser mock.)",
+      "The decision model says **yes, go ahead**. (Canned by the browser mock.)",
     );
   }
   const target = settings.thread_tools && !thread.parent_id ? mentionedPrimary(thread, text) : undefined;

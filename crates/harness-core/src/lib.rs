@@ -25,6 +25,7 @@
 //!   ask for quick judgment calls through the `decide` tool.
 
 pub mod decision;
+pub mod decisions_api;
 pub mod error;
 pub mod harness;
 pub mod log;
@@ -34,7 +35,7 @@ pub mod store;
 pub mod thread;
 pub mod tools;
 
-pub use decision::{DecisionSettings, RouteDecision, Tier};
+pub use decision::{DecisionBackend, DecisionSettings, RouteDecision, Tier};
 pub use error::{Error, Result};
 pub use harness::Harness;
 pub use provider::{ChatRequest, Effort, ModelInfo, Provider, ProviderRegistry, StreamEvent};

@@ -54,6 +54,7 @@ crates/harness-core/   the harness, no GUI code
   src/settings.rs        API keys, default model, default system prompt
   src/tools.rs           the thread tools (status board, sub-threads, log)
   src/decision.rs        the decision model: Auto routing and the decide tool
+  src/decisions_api.rs   client for dedicated decision models (Jev on OpenRouter)
   src/log.rs             the shared log, one JSONL file per family
   tests/harness_e2e.rs   end-to-end tests against a fake local API
   tests/thread_messaging.rs  sub-threads, family boundaries, the wake-up cap
@@ -135,8 +136,19 @@ asks the Smart tier's model for a second opinion. It returns
 `{choice, confidence, reason, model}`; with options, the choice is
 constrained to one of them by the schema.
 
-Tiers, the decision model, and both switches are in Settings > Decision
-model.
+**Dedicated decision models.** Instead of a chat model asked for JSON,
+decisions can come from a model built for them, through a Decisions API
+(`src/decisions_api.rs`). The default is TypeSafe's Jev on OpenRouter
+(`typesafe/jev-1.14`; key from Settings or `OPENROUTER_API_KEY`). It takes the
+conversation as `state` and a `choice` question with the tiers (or the
+decide tool's options) as `criteria`, and answers with the pick, a
+probability per option and a confidence, which the chip shows. It routes
+Auto threads and answers quick `decide` calls that have options; open
+questions and `careful` ones still go to chat models. If it fails, the chat
+decision model answers instead.
+
+Tiers, the backend, the decision model, and both switches are in Settings >
+Decision model.
 
 ### Claude request settings
 

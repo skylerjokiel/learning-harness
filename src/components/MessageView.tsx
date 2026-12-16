@@ -47,7 +47,11 @@ export function RouteInfo({ route }: { route: RouteDecision }) {
         Auto → {TIER_LABELS[route.tier]} · {shortModel(route.model)} · {route.effort} effort
       </span>
       <span className="route-reason">
+        {route.decided_by && route.decided_by !== route.model && !route.decided_by.startsWith("claude-") && (
+          <>{route.decided_by.replace(/-\d{8}$/, "")} · </>
+        )}
         {route.reason}
+        {route.confidence !== undefined && <> Confidence {Math.round(route.confidence * 100)}%.</>}
         {route.wanted_model && (
           <>
             {" "}
@@ -87,7 +91,9 @@ const decision = (result?: ToolResult) => {
   if (!result || result.is_error) return null;
   try {
     const v = JSON.parse(result.content);
-    return typeof v.choice === "string" ? (v as { choice: string; confidence?: string; reason?: string; model?: string; depth?: string }) : null;
+    return typeof v.choice === "string"
+      ? (v as { choice: string; confidence?: string | number; reason?: string; model?: string; depth?: string })
+      : null;
   } catch {
     return null;
   }
@@ -154,7 +160,15 @@ function ToolCallView({
       {answer && (
         <div className="tool-result decision">
           <strong>{answer.choice}</strong>
-          {answer.confidence && <span className="muted"> · {answer.confidence} confidence</span>}
+          {answer.confidence !== undefined && answer.confidence !== null && (
+            <span className="muted">
+              {" "}
+              ·{" "}
+              {typeof answer.confidence === "number"
+                ? `${Math.round(answer.confidence * 100)}% confident`
+                : `${answer.confidence} confidence`}
+            </span>
+          )}
           {answer.model && <span className="muted"> · {shortModel(answer.model)}</span>}
           {answer.reason && <div>{answer.reason}</div>}
         </div>

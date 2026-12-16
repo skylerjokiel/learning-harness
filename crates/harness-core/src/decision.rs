@@ -15,8 +15,11 @@
 //!   tier (`depth: "careful"`), and gets back a choice, a confidence and a
 //!   reason.
 //!
-//! Both ask for JSON through the provider's structured output, so the answer
-//! can be parsed without guessing. The allowed-models list always wins: a tier
+//! Decisions come from one of two backends ([`DecisionBackend`]): a chat model
+//! asked for JSON through structured output (Claude Haiku by default), or a
+//! dedicated decision model such as Jev through a Decisions API (see
+//! [`crate::decisions_api`]), which answers with probabilities instead of
+//! text. If the Decisions API fails, the chat model is asked instead. The allowed-models list always wins: a tier
 //! whose model is not allowed runs on the nearest allowed one, and the
 //! decision says so.
 
@@ -26,9 +29,10 @@ use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::decisions_api;
 use crate::harness::Harness;
 use crate::provider::{anthropic, ChatRequest, Effort, StreamEvent};
-use crate::settings::Settings;
+use crate::settings::{ProviderSettings, Settings};
 use crate::thread::{excerpt, Message, Part, Thread, Usage};
 use crate::{Error, Result};
 
@@ -82,9 +86,31 @@ impl TierTarget {
     }
 }
 
+/// Where decisions come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecisionBackend {
+    /// A chat model (`DecisionSettings::model`) asked for JSON.
+    #[default]
+    Model,
+    /// A dedicated decision model (`DecisionSettings::decisions_model`)
+    /// through a Decisions API, such as Jev on OpenRouter.
+    DecisionsApi,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DecisionSettings {
-    /// The model that makes decisions. Should be fast and cheap.
+    #[serde(default)]
+    pub backend: DecisionBackend,
+    /// Decision model on the Decisions API, e.g. `typesafe/jev-1.14`.
+    #[serde(default = "default_decisions_model")]
+    pub decisions_model: String,
+    /// Key and endpoint for the Decisions API. The key falls back to
+    /// `OPENROUTER_API_KEY`; the endpoint to OpenRouter.
+    #[serde(default)]
+    pub decisions_api: ProviderSettings,
+    /// The chat model that makes decisions (and the fallback when the
+    /// Decisions API fails). Should be fast and cheap.
     #[serde(default = "default_decision_model")]
     pub model: String,
     #[serde(default = "default_decision_effort")]
@@ -106,6 +132,9 @@ pub struct DecisionSettings {
 fn yes() -> bool {
     true
 }
+fn default_decisions_model() -> String {
+    decisions_api::DEFAULT_MODEL.into()
+}
 fn default_decision_model() -> String {
     anthropic::TEST_MODEL.into()
 }
@@ -125,6 +154,9 @@ fn default_smart() -> TierTarget {
 impl Default for DecisionSettings {
     fn default() -> Self {
         Self {
+            backend: DecisionBackend::Model,
+            decisions_model: default_decisions_model(),
+            decisions_api: ProviderSettings::default(),
             model: default_decision_model(),
             effort: default_decision_effort(),
             fast: default_fast(),
@@ -187,6 +219,10 @@ pub struct RouteDecision {
     /// back to the balanced tier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided_by: Option<String>,
+    /// How sure the decision model was, 0 to 1, when it says (decision
+    /// models do; chat models don't).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f64>,
     /// Tokens the decision itself used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
@@ -201,6 +237,50 @@ const ROUTER_CONTEXT: usize = 6_000;
 const ROUTER_HISTORY: usize = 6;
 /// Output cap for decision calls: room for brief thinking plus a small JSON.
 const DECISION_MAX_TOKENS: u32 = 4_096;
+
+/// The tiers as options for a decision model.
+fn tier_options(d: &DecisionSettings) -> Vec<(String, String)> {
+    vec![
+        (
+            "fast".into(),
+            format!(
+                "{}: greetings, small talk, short factual answers, simple rewrites or \
+                 formatting, quick lookups, status updates, simple or routine tool use",
+                d.fast.model
+            ),
+        ),
+        (
+            "balanced".into(),
+            format!(
+                "{}: most everyday work: explanations, moderate coding, summaries, planning, \
+                 multi-step tool use",
+                d.balanced.model
+            ),
+        ),
+        (
+            "smart".into(),
+            format!(
+                "{}: hard reasoning, tricky debugging, architecture and design, math, long \
+                 careful writing, high-stakes or ambiguous decisions, or a retry after a \
+                 failed attempt",
+                d.smart.model
+            ),
+        ),
+    ]
+}
+
+const ROUTER_INSTRUCTIONS: &str = "This is a chat between a user and an AI agent; the agent's \
+    next reply answers the latest message. Which model tier will handle that reply well at the \
+    lowest cost and latency? Pick the cheapest tier likely to do the job well.";
+
+fn http() -> &'static reqwest::Client {
+    static HTTP: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    HTTP.get_or_init(reqwest::Client::new)
+}
+
+fn percent(p: f64) -> String {
+    format!("{:.0}%", (p * 100.0).clamp(0.0, 100.0))
+}
 
 fn router_system(d: &DecisionSettings) -> String {
     format!(
@@ -297,6 +377,15 @@ pub fn parse_json_reply(text: &str) -> Option<Value> {
     }
 }
 
+/// A tier the decision model picked.
+struct Picked {
+    tier: Tier,
+    reason: String,
+    model: String,
+    confidence: Option<f64>,
+    usage: Usage,
+}
+
 /// A finished JSON answer from a model.
 pub(crate) struct JsonAnswer {
     pub value: Value,
@@ -364,34 +453,65 @@ impl Harness {
     }
 
     /// Ask the decision model which tier the thread's next reply needs. Never
-    /// fails: if the decision model can't answer, the balanced tier runs.
+    /// fails: if the Decisions API fails the chat model is asked, and if that
+    /// fails too, the balanced tier runs.
     pub(crate) async fn route(&self, thread: &Thread) -> RouteDecision {
         let settings = self.settings().await;
         let d = &settings.decision;
-        let answer = self
-            .ask_json(
-                &d.model,
-                d.effort,
-                router_system(d),
-                router_context(thread),
-                router_schema(),
+        let context = router_context(thread);
+
+        let mut note = String::new();
+        let mut picked: Option<Picked> = None;
+        if d.backend == DecisionBackend::DecisionsApi {
+            match decisions_api::choose(
+                http(),
+                &d.decisions_api,
+                &d.decisions_model,
+                &context,
+                ROUTER_INSTRUCTIONS,
+                &tier_options(d),
             )
-            .await;
-        let (tier, reason, decided_by, usage) = match answer.and_then(|a| {
-            let tier = a.value["tier"]
-                .as_str()
-                .and_then(Tier::parse)
-                .ok_or_else(|| Error::Stream(format!("no valid tier in {}", a.value)))?;
-            let reason = a.value["reason"].as_str().unwrap_or("").trim().to_string();
-            Ok((tier, reason, a.model, a.usage))
-        }) {
-            Ok((tier, reason, model, usage)) => (tier, reason, Some(model), Some(usage)),
-            Err(e) => (
-                Tier::Balanced,
-                format!("The decision model failed ({e}), so the balanced tier ran."),
-                None,
-                None,
+            .await
+            {
+                Ok(a) => {
+                    let p = a.probabilities.get(&a.choice).copied();
+                    picked = Some(Picked {
+                        tier: Tier::parse(&a.choice).unwrap_or(Tier::Balanced),
+                        reason: match p {
+                            Some(p) => format!("Picked with {} probability.", percent(p)),
+                            None => "Picked by the decision model.".into(),
+                        },
+                        model: if a.model.is_empty() {
+                            d.decisions_model.clone()
+                        } else {
+                            a.model
+                        },
+                        confidence: a.confidence,
+                        usage: a.usage,
+                    });
+                }
+                Err(e) => {
+                    note = format!("{} failed ({e}); {} decided. ", d.decisions_model, d.model)
+                }
+            }
+        }
+        if picked.is_none() {
+            match self.route_with_model(d, context).await {
+                Ok(p) => picked = Some(p),
+                Err(e) => note.push_str(&format!(
+                    "The decision model failed ({e}), so the balanced tier ran."
+                )),
+            }
+        }
+        let (tier, reason, decided_by, confidence, usage) = match picked {
+            Some(p) => (
+                p.tier,
+                format!("{note}{}", p.reason),
+                Some(p.model),
+                p.confidence,
+                Some(p.usage),
             ),
+            None => (Tier::Balanced, note.trim().to_string(), None, None, None),
         };
         let (target, wanted_model) = d.resolve(tier, &settings);
         RouteDecision {
@@ -401,8 +521,33 @@ impl Harness {
             reason,
             wanted_model,
             decided_by,
+            confidence,
             usage,
         }
+    }
+
+    /// Route with the chat model: ask it for `{tier, reason}` as JSON.
+    async fn route_with_model(&self, d: &DecisionSettings, context: String) -> Result<Picked> {
+        let a = self
+            .ask_json(
+                &d.model,
+                d.effort,
+                router_system(d),
+                context,
+                router_schema(),
+            )
+            .await?;
+        let tier = a.value["tier"]
+            .as_str()
+            .and_then(Tier::parse)
+            .ok_or_else(|| Error::Stream(format!("no valid tier in {}", a.value)))?;
+        Ok(Picked {
+            tier,
+            reason: a.value["reason"].as_str().unwrap_or("").trim().to_string(),
+            model: a.model,
+            confidence: None,
+            usage: a.usage,
+        })
     }
 
     /// The `decide` tool.
@@ -437,6 +582,42 @@ impl Harness {
             (d.model.clone(), d.effort, None)
         };
 
+        // A quick choice between options suits a dedicated decision model.
+        let mut note = None;
+        if !careful && !options.is_empty() && d.backend == DecisionBackend::DecisionsApi {
+            let mut state = question.to_string();
+            if !context.is_empty() {
+                state.push_str(&format!("\n\nContext:\n{context}"));
+            }
+            let opts: Vec<(String, String)> =
+                options.iter().map(|o| (o.clone(), o.clone())).collect();
+            match decisions_api::choose(
+                http(),
+                &d.decisions_api,
+                &d.decisions_model,
+                &state,
+                question,
+                &opts,
+            )
+            .await
+            {
+                Ok(a) => return Ok(json!({
+                    "choice": a.choice,
+                    "confidence": a.confidence,
+                    "probabilities": a.probabilities,
+                    "model": if a.model.is_empty() { d.decisions_model.clone() } else { a.model },
+                    "depth": "quick",
+                })
+                .to_string()),
+                Err(e) => {
+                    note = Some(format!(
+                        "{} failed ({e}), so {model} answered instead.",
+                        d.decisions_model
+                    ))
+                }
+            }
+        }
+
         let mut user = format!("Question: {question}\n");
         if !options.is_empty() {
             user.push_str("\nOptions:\n");
@@ -466,6 +647,9 @@ impl Harness {
         });
         if let Some(w) = wanted {
             out["note"] = json!(format!("{w} is not allowed, so {model} answered instead."));
+        }
+        if let Some(n) = note {
+            out["note"] = json!(n);
         }
         Ok(out.to_string())
     }

@@ -1,5 +1,14 @@
 import { useState } from "react";
-import { EFFORTS, TIERS, isAllowed, type DecisionSettings, type Effort, type ProviderStatus, type Settings } from "../types";
+import {
+  EFFORTS,
+  TIERS,
+  isAllowed,
+  type DecisionBackend,
+  type DecisionSettings,
+  type Effort,
+  type ProviderStatus,
+  type Settings,
+} from "../types";
 
 interface Props {
   settings: Settings;
@@ -147,7 +156,61 @@ export function SettingsDialog({ settings, providers, onClose, onSave }: Props) 
             Auto thread it picks a tier for each turn. Agents can also ask it with the decide tool.
           </p>
           <label>
-            Decision model
+            Decides with
+            <select
+              value={draft.decision.backend}
+              onChange={(e) => setDecision({ backend: e.target.value as DecisionBackend })}
+            >
+              <option value="model">A chat model, asked for JSON</option>
+              <option value="decisions_api">A dedicated decision model (Decisions API)</option>
+            </select>
+          </label>
+          {draft.decision.backend === "decisions_api" && (
+            <>
+              <label>
+                Decision model id
+                <input
+                  value={draft.decision.decisions_model}
+                  placeholder="typesafe/jev-1.14"
+                  onChange={(e) => setDecision({ decisions_model: e.target.value })}
+                />
+              </label>
+              <div className="row">
+                <label className="grow">
+                  API key
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    placeholder="Uses $OPENROUTER_API_KEY when empty"
+                    value={draft.decision.decisions_api.api_key ?? ""}
+                    onChange={(e) =>
+                      setDecision({
+                        decisions_api: { ...draft.decision.decisions_api, api_key: e.target.value || undefined },
+                      })
+                    }
+                  />
+                </label>
+                <label className="grow">
+                  Endpoint (optional)
+                  <input
+                    placeholder="https://openrouter.ai/api/v1"
+                    value={draft.decision.decisions_api.base_url ?? ""}
+                    onChange={(e) =>
+                      setDecision({
+                        decisions_api: { ...draft.decision.decisions_api, base_url: e.target.value || undefined },
+                      })
+                    }
+                  />
+                </label>
+              </div>
+              <p className="muted small">
+                Jev (TypeSafe, on OpenRouter) answers with probabilities instead of text. It routes Auto threads and
+                answers quick decide calls that have options. If it fails, the chat model below decides instead.
+              </p>
+            </>
+          )}
+          <label>
+            {draft.decision.backend === "decisions_api" ? "Fallback chat model" : "Decision model"}
             <div className="row">
               <select value={draft.decision.model} onChange={(e) => setDecision({ model: e.target.value })}>
                 {modelOptions(true)}

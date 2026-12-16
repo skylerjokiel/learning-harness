@@ -44,6 +44,8 @@ export interface RouteDecision {
   wanted_model?: string;
   /** The decision model; missing when it failed and the balanced tier ran. */
   decided_by?: string;
+  /** 0 to 1, from dedicated decision models. */
+  confidence?: number;
   usage?: Usage;
 }
 
@@ -52,8 +54,17 @@ export interface TierTarget {
   effort: Effort;
 }
 
+/** Where decisions come from: a chat model asked for JSON, or a dedicated
+ * decision model (such as Jev) through a Decisions API. */
+export type DecisionBackend = "model" | "decisions_api";
+
 export interface DecisionSettings {
-  /** The model that makes decisions. Should be fast and cheap. */
+  backend: DecisionBackend;
+  /** Decision model on the Decisions API, e.g. typesafe/jev-1.14. */
+  decisions_model: string;
+  /** Key (falls back to $OPENROUTER_API_KEY) and endpoint (OpenRouter). */
+  decisions_api: ProviderSettings;
+  /** The chat model that decides, and the fallback for the Decisions API. */
   model: string;
   effort: Effort;
   fast: TierTarget;

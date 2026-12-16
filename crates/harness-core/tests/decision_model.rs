@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use harness_core::harness::ChatEvent;
 use harness_core::settings::ProviderSettings;
-use harness_core::{Effort, Harness, Part, ProviderRegistry, Settings, Tier};
+use harness_core::{DecisionBackend, Effort, Harness, Part, ProviderRegistry, Settings, Tier};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -93,6 +93,59 @@ async fn fake_api(respond: Responder) -> (String, Arc<Mutex<Vec<Value>>>) {
         }
     });
     (format!("http://{addr}"), seen)
+}
+
+fn is_decisions_api(body: &Value) -> bool {
+    body.get("questions").is_some()
+}
+
+/// A Decisions API answer picking `choice` for the one question asked.
+fn decisions_answer(body: &Value, choice: &str) -> String {
+    let name = body["questions"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    let keys: Vec<String> = body["questions"][&name]["criteria"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    let probs: serde_json::Map<String, Value> = keys
+        .iter()
+        .map(|k| {
+            (
+                k.clone(),
+                json!(if k == choice {
+                    0.9
+                } else {
+                    0.1 / (keys.len() - 1) as f64
+                }),
+            )
+        })
+        .collect();
+    json!({
+        "id": "dec_1",
+        "model": "typesafe/jev-1.14-20261014",
+        "provider": "TypeSafe",
+        "answers": {name: {"type": "choice", "choice": choice, "probabilities": probs, "confidence": 0.8}},
+        "usage": {"input_tokens": 120, "output_tokens": 1}
+    })
+    .to_string()
+}
+
+/// Point the decision model at the Decisions API on `base_url`.
+async fn use_decisions_api(h: &Harness, base_url: &str) {
+    let mut s = h.settings().await;
+    s.decision.backend = DecisionBackend::DecisionsApi;
+    s.decision.decisions_api = ProviderSettings {
+        api_key: Some("or-key".into()),
+        base_url: Some(base_url.into()),
+    };
+    h.update_settings(s).await.unwrap();
 }
 
 fn is_decision(body: &Value) -> bool {
@@ -350,4 +403,126 @@ async fn decide_tool_quick_and_careful() {
         .unwrap()
         .contains("HTTP 503 once"));
     assert_eq!(decisions[1]["output_config"]["effort"], "high");
+}
+
+#[tokio::test]
+async fn decisions_api_routes_with_probabilities() {
+    let (url, seen) = fake_api(Arc::new(|b: &Value| {
+        if is_decisions_api(b) {
+            decisions_answer(b, "fast")
+        } else {
+            text_reply("hello!")
+        }
+    }))
+    .await;
+    let (_dir, h) = harness(url.clone(), true).await;
+    use_decisions_api(&h, &url).await;
+    let thread = h.create_thread().await.unwrap();
+    turn(&h, &thread.id, "hi").await;
+
+    let route = h.get_thread(&thread.id).unwrap().messages[1]
+        .route
+        .clone()
+        .unwrap();
+    assert_eq!(route.tier, Tier::Fast);
+    assert_eq!(route.model, "claude-haiku-5-5");
+    assert_eq!(route.confidence, Some(0.8));
+    assert_eq!(
+        route.decided_by.as_deref(),
+        Some("typesafe/jev-1.14-20261014")
+    );
+    assert!(route.reason.contains("90%"), "{}", route.reason);
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    let q = &seen[0];
+    assert_eq!(q["model"], "typesafe/jev-1.14");
+    assert!(q["state"].as_str().unwrap().contains("hi"));
+    let question = &q["questions"]["decision"];
+    assert_eq!(question["type"], "choice");
+    let keys: Vec<&String> = question["criteria"].as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["balanced", "fast", "smart"]);
+    assert_eq!(seen[1]["model"], "claude-haiku-5-5");
+}
+
+#[tokio::test]
+async fn decisions_api_failure_falls_back_to_the_chat_model() {
+    let (url, _seen) = fake_api(Arc::new(|b: &Value| {
+        if is_decisions_api(b) {
+            json!({"model": "m", "answers": {"decision": {"type": "refusal"}}, "usage": {"input_tokens": 1, "output_tokens": 0}}).to_string()
+        } else if is_decision(b) {
+            text_reply(r#"{"tier":"smart","reason":"Hard question."}"#)
+        } else {
+            text_reply("ok")
+        }
+    }))
+    .await;
+    let (_dir, h) = harness(url.clone(), true).await;
+    use_decisions_api(&h, &url).await;
+    let thread = h.create_thread().await.unwrap();
+    turn(&h, &thread.id, "prove the theorem").await;
+    let route = h.get_thread(&thread.id).unwrap().messages[1]
+        .route
+        .clone()
+        .unwrap();
+    assert_eq!(route.tier, Tier::Smart);
+    assert_eq!(route.decided_by.as_deref(), Some("claude-haiku-5-5"));
+    assert!(
+        route.reason.starts_with("typesafe/jev-1.14 failed"),
+        "{}",
+        route.reason
+    );
+    assert!(route.reason.ends_with("Hard question."));
+}
+
+#[tokio::test]
+async fn decide_tool_uses_the_decisions_api_for_quick_choices() {
+    let calls = Arc::new(Mutex::new(0usize));
+    let (url, seen) = fake_api(Arc::new(move |b: &Value| {
+        if is_decisions_api(b) {
+            return decisions_answer(b, "give up");
+        }
+        let mut n = calls.lock().unwrap();
+        *n += 1;
+        match *n {
+            1 => tool_reply(
+                "t1",
+                "decide",
+                json!({"question":"Retry or give up?","options":["retry","give up"],"context":"Failed 5 times","depth":"quick"}),
+            ),
+            _ => text_reply("Giving up."),
+        }
+    }))
+    .await;
+    let (_dir, h) = harness(url.clone(), false).await;
+    use_decisions_api(&h, &url).await;
+    let thread = h.create_thread().await.unwrap();
+    let thread = h
+        .set_thread_model(&thread.id, "anthropic", "claude-haiku-5-5")
+        .await
+        .unwrap();
+    turn(&h, &thread.id, "the upload failed again").await;
+
+    let saved = h.get_thread(&thread.id).unwrap();
+    let result: Value = saved
+        .messages
+        .iter()
+        .flat_map(|m| &m.parts)
+        .find_map(|p| match p {
+            Part::ToolResult { content, .. } => Some(serde_json::from_str(content).unwrap()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(result["choice"], "give up");
+    assert_eq!(result["confidence"], 0.8);
+    assert_eq!(result["probabilities"]["give up"], 0.9);
+    assert_eq!(result["model"], "typesafe/jev-1.14-20261014");
+
+    let seen = seen.lock().unwrap();
+    let q = seen.iter().find(|b| is_decisions_api(b)).unwrap();
+    assert!(q["state"].as_str().unwrap().contains("Failed 5 times"));
+    assert!(
+        seen.iter().all(|b| !is_decision(b)),
+        "no chat-model decision call"
+    );
 }

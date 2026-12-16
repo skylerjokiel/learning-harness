@@ -218,3 +218,4 @@ option:disabled { color: var(--muted); }
 .tier-grid select, .row select { min-width: 0; }
 .tier-grid { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px 8px; align-items: center; }
 .tier-grid .tier-name { font-weight: 500; }
+.dialog .row > label.grow { flex: 1; min-width: 0; }
