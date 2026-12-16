@@ -131,8 +131,8 @@ async fn create_skill_then_run_it() {
         if last["content"][0]["type"] == "tool_result" {
             return text_reply("Saved. Run it with /greet.");
         }
-        let text = first_text(last);
-        if text.contains("<skill name=\"create-skill\">") {
+        let text = last["content"].to_string();
+        if text.contains("<skill name=\\\"create-skill\\\">") {
             tool_reply(
                 "toolu_1",
                 "save_skill",
@@ -199,36 +199,47 @@ async fn create_skill_then_run_it() {
         ))));
 
     let seen = seen.lock().unwrap();
-    // Every request offers the skill tools; the list names the skills.
-    let load = seen[0]["tools"]
+    // The tools never change within a thread, even after a skill is saved:
+    // earlier reasoning is bound to them.
+    assert!(seen.iter().all(|b| b["tools"] == seen[0]["tools"]));
+    assert!(seen[0]["tools"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|t| t["name"] == "load_skill")
-        .unwrap()
-        .clone();
-    assert!(load["description"]
-        .as_str()
-        .unwrap()
-        .contains("- create-skill: "));
-    let last_load = seen.last().unwrap()["tools"]
-        .as_array()
-        .unwrap()
+        .any(|t| t["name"] == "load_skill"));
+    // Instead the list of skills goes with a user message when it changes.
+    let msgs = seen.last().unwrap()["messages"].as_array().unwrap().clone();
+    let lists: Vec<String> = msgs
         .iter()
-        .find(|t| t["name"] == "load_skill")
-        .unwrap()["description"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert!(last_load.contains("- greet: Greets someone by name."));
+        .filter(|m| m["role"] == "user")
+        .map(first_text)
+        .filter(|t| t.starts_with("<available-skills>"))
+        .collect();
+    assert_eq!(lists.len(), 2, "{lists:?}");
+    assert!(lists[0].contains("- create-skill: ") && !lists[0].contains("- greet:"));
+    assert!(lists[1].contains("- greet: Greets someone by name. Use when the user asks for a greeting. (files: EXAMPLES.md)"));
+    // Thinking is checked, and failing it is an error rather than a silent drop.
+    assert_eq!(
+        seen[0]["thinking"]["block_binding"]["prefix_mismatch_behavior"],
+        "error"
+    );
 
     // The model sees the skill's instructions and the user's input; earlier
     // skill messages are replayed the same way.
-    let msgs = seen.last().unwrap()["messages"].as_array().unwrap().clone();
-    let first = first_text(&msgs[0]);
+    let text_of = |m: &Value| {
+        m["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|b| b["text"].as_str())
+            .find(|t| !t.starts_with("<available-skills>"))
+            .unwrap_or("")
+            .to_string()
+    };
+    let first = text_of(&msgs[0]);
     assert!(first.contains("The user ran the skill /create-skill."));
     assert!(first.ends_with("The user's input:\n\na greeting skill"));
-    let last = first_text(msgs.last().unwrap());
+    let last = text_of(msgs.last().unwrap());
     assert!(
         last.contains("<skill name=\"greet\">\nSay hello to the person by name, warmly.\n</skill>")
     );
@@ -288,4 +299,87 @@ async fn load_skill_tool_reads_skills_and_files() {
         .0
         .contains("Other files in this skill (load with file): STYLE.md"));
     assert_eq!(results[1], ("Plain words.".to_string(), false));
+}
+
+#[tokio::test]
+async fn reasoning_bound_to_an_old_tool_list_is_dropped_and_the_thread_goes_on() {
+    // The first request is refused the way the API refuses thinking whose
+    // prefix changed; the retry must ask to drop it, and the thread keeps
+    // asking for that afterwards.
+    let calls = Arc::new(Mutex::new(0));
+    let calls2 = calls.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+    let seen2 = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 8192];
+            let (head, body) = loop {
+                let n = sock.read(&mut tmp).await.unwrap();
+                buf.extend_from_slice(&tmp[..n]);
+                let s = String::from_utf8_lossy(&buf).to_string();
+                if let Some(i) = s.find("\r\n\r\n") {
+                    let len: usize = s[..i]
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse().unwrap())
+                        })
+                        .unwrap_or(0);
+                    while buf.len() < i + 4 + len {
+                        let n = sock.read(&mut tmp).await.unwrap();
+                        buf.extend_from_slice(&tmp[..n]);
+                    }
+                    break (
+                        s[..i].to_ascii_lowercase(),
+                        serde_json::from_slice::<Value>(&buf[i + 4..i + 4 + len]).unwrap(),
+                    );
+                }
+            };
+            seen2.lock().unwrap().push((head, body));
+            let n = {
+                let mut c = calls2.lock().unwrap();
+                *c += 1;
+                *c
+            };
+            let resp = if n == 2 {
+                let err = r#"{"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation. Remove the block, or set `thinking.block_binding.prefix_mismatch_behavior` to \"drop_block\"."}}"#;
+                format!("HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", err.len(), err)
+            } else {
+                let out = text_reply("ok");
+                format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", out.len(), out)
+            };
+            sock.write_all(resp.as_bytes()).await.unwrap();
+            sock.shutdown().await.ok();
+        }
+    });
+    let (_dir, h) = harness(format!("http://{addr}")).await;
+    let thread = h.create_thread().await.unwrap();
+    for text in ["one", "two", "three"] {
+        h.send_message(&thread.id, text, Arc::new(|_| {}))
+            .await
+            .unwrap();
+        settle(&h, &thread.id).await;
+    }
+    let saved = h.get_thread(&thread.id).unwrap();
+    assert!(saved.drop_mismatched_thinking);
+    assert!(saved.messages.iter().all(|m| m.error.is_none()));
+    assert_eq!(saved.messages.len(), 6);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 4); // one, two (refused), two again, three
+    let behavior = |i: usize| {
+        seen[i].1["thinking"]["block_binding"]["prefix_mismatch_behavior"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(behavior(0), "error");
+    assert_eq!(behavior(1), "error");
+    assert_eq!(behavior(2), "drop_block");
+    assert_eq!(behavior(3), "drop_block");
+    assert!(seen[2].0.contains("thinking-binding-controls-2026-08-01"));
 }

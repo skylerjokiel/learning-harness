@@ -47,4 +47,14 @@ pub enum Error {
     Json(#[from] serde_json::Error),
 }
 
+impl Error {
+    /// The API refused earlier reasoning because something before it changed
+    /// since it was produced (the tool list, the system prompt, a message).
+    /// Retrying with `drop_mismatched_thinking` gets the thread going again.
+    pub fn is_thinking_binding_mismatch(&self) -> bool {
+        matches!(self, Error::Api { status: 400, message }
+            if message.contains("bound to a different conversation"))
+    }
+}
+
 pub type Result<T, E = Error> = std::result::Result<T, E>;

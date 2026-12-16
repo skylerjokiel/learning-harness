@@ -17,8 +17,14 @@
 //! too). The harness keeps the message as typed and records the skill's
 //! instructions on it ([`SkillUse`]); when the thread's history goes to the
 //! model, [`for_model`] puts the instructions in front of the message. Models
-//! can also find skills themselves: the `load_skill` tool lists every skill
-//! with its description, and `save_skill` writes one (see [`crate::tools`]).
+//! can also find skills themselves with the `load_skill` tool, and write one
+//! with `save_skill` (see [`crate::tools`]).
+//!
+//! Models learn which skills exist from a list sent with a user message
+//! ([`Message::skills_list`]) whenever it differs from the last one the thread
+//! saw. It isn't put in the tool descriptions or the system prompt: reasoning
+//! from earlier turns is bound to everything before it, so those must not
+//! change during a thread. Adding to the end of the history is always safe.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -395,9 +401,46 @@ pub fn parse_command(text: &str) -> Option<(&str, &str)> {
     Some((name, rest[end..].trim()))
 }
 
+/// The list of skills as models see it.
+pub fn list_text(skills: &[SkillInfo]) -> String {
+    let mut out = String::from(
+        "<available-skills>\nSkills the user can run by typing /name, and that you can load with \
+         load_skill when a request matches one. This list replaces any earlier one.",
+    );
+    if skills.is_empty() {
+        out.push_str("\n(none)");
+    }
+    for s in skills {
+        out.push_str(&format!("\n- {}: {}", s.name, s.description));
+        if !s.files.is_empty() {
+            out.push_str(&format!(" (files: {})", s.files.join(", ")));
+        }
+    }
+    out.push_str("\n</available-skills>");
+    out
+}
+
+/// Attach `list` to `message` (a new user message for `history`) if it
+/// differs from the last list the thread was sent.
+pub fn attach_list(history: &[Message], message: &mut Message, list: &str) {
+    let last = history.iter().rev().find_map(|m| m.skills_list.as_deref());
+    if last != Some(list) {
+        message.skills_list = Some(list.to_string());
+    }
+}
+
 /// A history message as the model should see it: a message that ran a skill
-/// gets the skill's instructions in front of what the user typed.
+/// gets the skill's instructions in front of what the user typed, and a
+/// message that carries the list of skills gets it in front of that.
 pub fn for_model(message: &Message) -> Message {
+    let mut m = expand_skill(message);
+    if let Some(list) = &message.skills_list {
+        m.parts.insert(0, Part::Text { text: list.clone() });
+    }
+    m
+}
+
+fn expand_skill(message: &Message) -> Message {
     let Some(skill) = &message.skill else {
         return message.clone();
     };
@@ -523,5 +566,34 @@ mod tests {
         assert!(text.contains("<skill name=\"greet\">\nSay hello by name.\n</skill>"));
         assert!(text.ends_with("The user's input:\n\nAda"));
         assert_eq!(m.text(), "/greet Ada");
+    }
+
+    #[test]
+    fn list_is_sent_when_it_changes() {
+        let info = |n: &str| SkillInfo {
+            name: n.into(),
+            description: format!("{n} things"),
+            builtin: false,
+            files: vec![],
+        };
+        let one = list_text(&[info("a")]);
+        let two = list_text(&[info("a"), info("b")]);
+        let mut history = Vec::new();
+        let mut m = Message::user("hi");
+        attach_list(&history, &mut m, &one);
+        assert_eq!(m.skills_list.as_deref(), Some(one.as_str()));
+        history.push(m);
+        let mut m = Message::user("again");
+        attach_list(&history, &mut m, &one);
+        assert_eq!(m.skills_list, None);
+        history.push(m);
+        let mut m = Message::user("new skill");
+        attach_list(&history, &mut m, &two);
+        assert!(m.skills_list.as_deref().unwrap().contains("- b: b things"));
+        let sent = for_model(&m);
+        assert!(
+            matches!(&sent.parts[0], Part::Text { text } if text.starts_with("<available-skills>"))
+        );
+        assert_eq!(sent.parts.len(), 2);
     }
 }

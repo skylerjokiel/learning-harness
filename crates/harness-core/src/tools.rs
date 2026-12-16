@@ -33,7 +33,7 @@ use serde_json::{json, Value};
 use crate::harness::{ChatEvent, Emit, Harness};
 use crate::log::LogKind;
 use crate::provider::ToolSpec;
-use crate::skills::SkillInfo;
+use crate::skills;
 use crate::thread::{
     excerpt, InboundKind, Message, Part, Role, Thread, ThreadRef, ThreadSummary, DEFAULT_TITLE,
 };
@@ -151,28 +151,15 @@ pub fn tool_specs(primary: bool) -> Vec<ToolSpec> {
 }
 
 /// The skill tools, offered to every thread whatever the coordination
-/// setting. `load_skill` lists the skills there are, so the model can pick one
-/// by its description.
-pub fn skill_tool_specs(skills: &[SkillInfo]) -> Vec<ToolSpec> {
-    let mut list = String::new();
-    for s in skills {
-        list.push_str(&format!("\n- {}: {}", s.name, s.description));
-        if !s.files.is_empty() {
-            list.push_str(&format!(" (files: {})", s.files.join(", ")));
-        }
-    }
-    if list.is_empty() {
-        list.push_str("\n(none yet)");
-    }
+/// setting. Their descriptions never change: the list of skills reaches the
+/// model through the conversation instead (see [`crate::skills`]).
+pub fn skill_tool_specs() -> Vec<ToolSpec> {
     vec![
         spec(
             LOAD_SKILL,
-            &format!(
-                "Load a skill: a saved set of instructions for a kind of task. When the \
-                 user's request matches a skill's description, load it and follow it. Pass \
-                 file to read one of the skill's other files instead of its instructions. \
-                 The skills:{list}"
-            ),
+            "Load a skill: a saved set of instructions for a kind of task. When the user's \
+             request matches a skill in the latest <available-skills> list, load it and follow \
+             it. Pass file to read one of the skill's other files instead of its instructions.",
             json!({
                 "name": {"type": "string"},
                 "file": {"type": "string", "description": "A file the skill lists, such as REFERENCE.md."},
@@ -604,8 +591,18 @@ impl Harness {
         messages: Vec<Message>,
         emit: &Emit,
     ) -> Result<()> {
-        let added = messages.clone();
-        self.modify(target, |t| t.messages.extend(messages)).await?;
+        let list = self.skills_list_text();
+        let mut added = messages;
+        let saved = self
+            .modify(target, |t| {
+                // The list of skills rides on the first message, like a user's.
+                if let Some(first) = added.first_mut() {
+                    skills::attach_list(&t.messages, first, &list);
+                }
+                t.messages.extend(added.iter().cloned());
+            })
+            .await;
+        saved?;
         for message in added {
             emit(ChatEvent::MessageAdded {
                 thread_id: target.to_string(),

@@ -120,9 +120,16 @@ skill with the same name replaces a built-in.
   the skill's instructions on it; the request puts those instructions in
   front of the user's text. Old messages replay the instructions as they were
   when they ran.
-- **Models use skills too**: every request has a `load_skill` tool whose
-  description lists each skill, so a model can load one when a request fits,
-  and a `save_skill` tool, which `/create-skill` uses to save what it writes.
+- **Models use skills too**: every request has a `load_skill` tool, so a
+  model can load a skill when a request fits, and a `save_skill` tool, which
+  `/create-skill` uses to save what it writes. The list of skills goes with a
+  user message whenever it changes, not in the tool descriptions: Claude's
+  earlier reasoning is bound to everything before it (system prompt, tools,
+  messages), so the harness keeps threads append-only. If a thread still holds
+  such a change (say, tools added by an upgrade), the API refuses it; the
+  harness then asks the API to drop the stale reasoning for that thread
+  (`thinking.block_binding.prefix_mismatch_behavior: "drop_block"`) and
+  retries once.
 - **Manage them** in Settings: list, edit, customize a built-in, delete.
 
 ### Claude request settings

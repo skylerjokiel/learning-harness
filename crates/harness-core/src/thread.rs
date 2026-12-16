@@ -85,6 +85,11 @@ pub struct Message {
     /// Set on a user message that ran a skill with a slash command.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill: Option<SkillUse>,
+    /// The list of skills, sent with this message because it changed since
+    /// the last one the thread saw. Kept in the history rather than in the
+    /// tool list so earlier requests stay unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills_list: Option<String>,
 }
 
 /// Why another thread put a message in this one.
@@ -128,6 +133,7 @@ impl Message {
             error: None,
             from_thread: None,
             skill: None,
+            skills_list: None,
         }
     }
 
@@ -185,6 +191,11 @@ pub struct Thread {
     /// other threads can see what it is doing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    /// Set once the API refused this thread's earlier reasoning because
+    /// something before it changed; from then on such reasoning is dropped
+    /// instead of failing the request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drop_mismatched_thinking: bool,
     pub messages: Vec<Message>,
 }
 
@@ -203,6 +214,7 @@ impl Thread {
             system_prompt: None,
             parent_id: None,
             status: None,
+            drop_mismatched_thinking: false,
             messages: Vec::new(),
         }
     }

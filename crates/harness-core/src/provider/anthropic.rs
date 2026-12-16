@@ -25,6 +25,9 @@ pub const BASE_URL_ENV: &str = "ANTHROPIC_BASE_URL";
 /// Server-side fallbacks: if a safety classifier declines a request, the API
 /// retries it on a suitable fallback model within the same stream.
 pub const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
+/// Lets a request say what to do with a thinking block whose prefix changed
+/// (`thinking.block_binding.prefix_mismatch_behavior`).
+pub const THINKING_BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
 pub const DEFAULT_MODEL: &str = "claude-opus-5-5";
 /// Cheapest model, allowed by default while testing.
 pub const TEST_MODEL: &str = "claude-haiku-5-5";
@@ -156,9 +159,12 @@ impl Provider for AnthropicProvider {
             .header("anthropic-version", API_VERSION)
             .header("content-type", "application/json")
             .json(&body);
-        if fallbacks {
-            req = req.header("anthropic-beta", FALLBACK_BETA);
-        }
+        let betas = if fallbacks {
+            format!("{FALLBACK_BETA},{THINKING_BINDING_BETA}")
+        } else {
+            THINKING_BINDING_BETA.to_string()
+        };
+        req = req.header("anthropic-beta", betas);
         let resp = req.send().await?;
 
         let status = resp.status();
@@ -240,9 +246,22 @@ pub fn build_body(request: &ChatRequest, fallbacks: bool) -> Value {
     body.insert("stream".into(), json!(true));
     // Adaptive thinking with readable summaries, so the UI can show reasoning
     // as it streams instead of a long silent pause.
+    // A thinking block is bound to everything before it (system, tools,
+    // earlier messages). The harness keeps threads append-only, so a change
+    // there is a bug: by default it fails the request. A thread that already
+    // holds such a change is retried with "drop_block" (see Harness).
+    let mismatch = if request.drop_mismatched_thinking {
+        "drop_block"
+    } else {
+        "error"
+    };
     body.insert(
         "thinking".into(),
-        json!({ "type": "adaptive", "display": "summarized" }),
+        json!({
+            "type": "adaptive",
+            "display": "summarized",
+            "block_binding": { "prefix_mismatch_behavior": mismatch },
+        }),
     );
     if let Some(system) = request.system.as_ref().filter(|s| !s.trim().is_empty()) {
         body.insert("system".into(), json!(system));
@@ -697,6 +716,7 @@ mod tests {
                 Message::user("three"),
             ],
             tools: vec![],
+            drop_mismatched_thinking: false,
         };
         let body = build_body(&req, true);
         assert_eq!(body["system"], "be brief");
@@ -788,6 +808,7 @@ mod tests {
             system: None,
             messages: vec![results, inbound],
             tools: crate::tools::tool_specs(true),
+            drop_mismatched_thinking: false,
         };
         let body = build_body(&req, false);
         let names: Vec<&str> = body["tools"]

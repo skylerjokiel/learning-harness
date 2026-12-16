@@ -155,6 +155,11 @@ impl Harness {
         self.skills.delete(name)
     }
 
+    /// The list of skills as models see it.
+    pub(crate) fn skills_list_text(&self) -> String {
+        skills::list_text(&self.skills.list().unwrap_or_default())
+    }
+
     /// The folder user skills are saved in.
     pub fn skills_dir(&self) -> PathBuf {
         self.skills.dir().to_path_buf()
@@ -332,6 +337,7 @@ impl Harness {
             None => None,
         };
         let token = self.begin_turn(thread_id).await?;
+        let list = self.skills_list_text();
         let saved = self
             .modify(thread_id, |t| {
                 if t.messages.is_empty() && t.title == DEFAULT_TITLE {
@@ -339,6 +345,7 @@ impl Harness {
                 }
                 let mut m = Message::user(text);
                 m.skill = skill;
+                skills::attach_list(&t.messages, &mut m, &list);
                 t.messages.push(m);
             })
             .await;
@@ -539,11 +546,37 @@ impl Harness {
             model: thread.model.clone(),
         });
 
+        let mut thread = thread;
         let mut partial = Partial::default();
-        let outcome = tokio::select! {
+        let mut outcome = tokio::select! {
             r = self.generate(&thread, thread_id, &message_id, emit, &mut partial) => r,
             _ = token.cancelled() => Err(Error::Cancelled),
         };
+        // The API refused earlier reasoning because something before it
+        // changed (for example the tools offered, after an upgrade). Remember
+        // to drop such reasoning in this thread from now on, and try once more.
+        if matches!(&outcome, Err(e) if e.is_thinking_binding_mismatch())
+            && !thread.drop_mismatched_thinking
+        {
+            if let Ok(t) = self
+                .modify(thread_id, |t| t.drop_mismatched_thinking = true)
+                .await
+            {
+                thread = t;
+                emit(ChatEvent::Notice {
+                    thread_id: thread_id.to_string(),
+                    message_id: message_id.clone(),
+                    message: "Earlier reasoning in this thread no longer matches what came \
+                              before it, so it was left out of this request."
+                        .into(),
+                });
+                partial = Partial::default();
+                outcome = tokio::select! {
+                    r = self.generate(&thread, thread_id, &message_id, emit, &mut partial) => r,
+                    _ = token.cancelled() => Err(Error::Cancelled),
+                };
+            }
+        }
 
         let mut message = Message {
             id: message_id,
@@ -558,6 +591,7 @@ impl Harness {
             error: None,
             from_thread: None,
             skill: None,
+            skills_list: None,
         };
         match outcome {
             Ok(c) => {
@@ -630,12 +664,13 @@ impl Harness {
         } else {
             Vec::new()
         };
-        tools.extend(skill_tool_specs(&self.skills.list().unwrap_or_default()));
+        tools.extend(skill_tool_specs());
         let request = ChatRequest {
             model: thread.model.clone(),
             system: thread.system_prompt.clone(),
             messages: thread.history().map(skills::for_model).collect(),
             tools,
+            drop_mismatched_thinking: thread.drop_mismatched_thinking,
         };
         let mut stream = provider.stream(&settings, request).await?;
         let (tid, mid) = (thread_id.to_string(), message_id.to_string());

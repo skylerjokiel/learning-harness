@@ -39,6 +39,8 @@ export interface Message {
   from_thread?: ThreadRef;
   /** Set on a user message that ran a skill with a slash command. */
   skill?: SkillUse;
+  /** The list of skills sent to the model with this message, when it changed. */
+  skills_list?: string;
 }
 
 /** A skill as listed in the slash menu and in Settings. */
