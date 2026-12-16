@@ -33,6 +33,7 @@ use serde_json::{json, Value};
 use crate::harness::{ChatEvent, Emit, Harness};
 use crate::log::LogKind;
 use crate::provider::ToolSpec;
+use crate::skills::SkillInfo;
 use crate::thread::{
     excerpt, InboundKind, Message, Part, Role, Thread, ThreadRef, ThreadSummary, DEFAULT_TITLE,
 };
@@ -50,6 +51,8 @@ pub const ASK_PRIMARY: &str = "ask_primary";
 pub const POST_TO_LOG: &str = "post_to_log";
 pub const READ_LOG: &str = "read_log";
 pub const SET_STATUS: &str = "set_status";
+pub const LOAD_SKILL: &str = "load_skill";
+pub const SAVE_SKILL: &str = "save_skill";
 
 fn spec(name: &str, description: &str, properties: Value, required: &[&str]) -> ToolSpec {
     ToolSpec {
@@ -147,6 +150,61 @@ pub fn tool_specs(primary: bool) -> Vec<ToolSpec> {
     tools
 }
 
+/// The skill tools, offered to every thread whatever the coordination
+/// setting. `load_skill` lists the skills there are, so the model can pick one
+/// by its description.
+pub fn skill_tool_specs(skills: &[SkillInfo]) -> Vec<ToolSpec> {
+    let mut list = String::new();
+    for s in skills {
+        list.push_str(&format!("\n- {}: {}", s.name, s.description));
+        if !s.files.is_empty() {
+            list.push_str(&format!(" (files: {})", s.files.join(", ")));
+        }
+    }
+    if list.is_empty() {
+        list.push_str("\n(none yet)");
+    }
+    vec![
+        spec(
+            LOAD_SKILL,
+            &format!(
+                "Load a skill: a saved set of instructions for a kind of task. When the \
+                 user's request matches a skill's description, load it and follow it. Pass \
+                 file to read one of the skill's other files instead of its instructions. \
+                 The skills:{list}"
+            ),
+            json!({
+                "name": {"type": "string"},
+                "file": {"type": "string", "description": "A file the skill lists, such as REFERENCE.md."},
+            }),
+            &["name"],
+        ),
+        spec(
+            SAVE_SKILL,
+            "Create or replace a skill, which the user can then run by typing /name. Only \
+             save a skill the user asked for and agreed to. Saving under an existing name \
+             replaces that skill.",
+            json!({
+                "name": {
+                    "type": "string",
+                    "description": "Lowercase letters, digits and hyphens, such as release-notes.",
+                },
+                "description": {
+                    "type": "string",
+                    "description": "What the skill does, then \"Use when ...\" with its triggers. At most 1024 characters.",
+                },
+                "instructions": {"type": "string", "description": "The skill's instructions, in Markdown."},
+                "files": {
+                    "type": "object",
+                    "description": "Optional extra files for the skill's folder: path relative to it -> content.",
+                    "additionalProperties": {"type": "string"},
+                },
+            }),
+            &["name", "description", "instructions"],
+        ),
+    ]
+}
+
 /// The turn a tool call is made from.
 pub(crate) struct CallContext<'a> {
     pub thread: &'a Thread,
@@ -186,6 +244,8 @@ impl Harness {
             POST_TO_LOG => self.tool_post(cx, input).await,
             READ_LOG => self.tool_read_log(cx, input),
             SET_STATUS => self.tool_set_status(cx, input).await,
+            LOAD_SKILL => self.tool_load_skill(input),
+            SAVE_SKILL => self.tool_save_skill(input),
             other => Err(format!("{other} is not available in this thread")),
         };
         let (content, is_error) = match result {
@@ -198,6 +258,65 @@ impl Harness {
             content,
             is_error,
         }
+    }
+
+    fn tool_load_skill(&self, input: &Value) -> Result<String, String> {
+        let name = nonempty(input, "name")?;
+        let name = name.trim_start_matches(['/', '\\']);
+        match input["file"]
+            .as_str()
+            .map(str::trim)
+            .filter(|f| !f.is_empty())
+        {
+            Some(file) => self.skills.read_file(name, file).map_err(|e| e.to_string()),
+            None => {
+                let s = self.skills.get(name).map_err(|e| e.to_string())?;
+                let mut out = format!(
+                    "<skill name=\"{}\">\n{}\n</skill>",
+                    s.info.name, s.instructions
+                );
+                if !s.info.files.is_empty() {
+                    out.push_str(&format!(
+                        "\n\nOther files in this skill (load with file): {}",
+                        s.info.files.join(", ")
+                    ));
+                }
+                Ok(out)
+            }
+        }
+    }
+
+    fn tool_save_skill(&self, input: &Value) -> Result<String, String> {
+        let name = nonempty(input, "name")?;
+        let description = nonempty(input, "description")?;
+        let instructions = nonempty(input, "instructions")?;
+        if description.chars().count() > 1024 {
+            return Err("the description is over 1024 characters".into());
+        }
+        let mut files = Vec::new();
+        match &input["files"] {
+            Value::Null => {}
+            Value::Object(map) => {
+                for (path, content) in map {
+                    let content = content
+                        .as_str()
+                        .ok_or_else(|| format!("files.{path} must be a string"))?;
+                    files.push((path.clone(), content.to_string()));
+                }
+            }
+            _ => return Err("files must be an object of path -> content".into()),
+        }
+        let existed = self.skills.get(name).is_ok_and(|s| !s.info.builtin);
+        let s = self
+            .skills
+            .save(name, description, instructions, &files)
+            .map_err(|e| e.to_string())?;
+        Ok(format!(
+            "{} the skill /{}. The user can run it by typing /{} at the start of a message.",
+            if existed { "Replaced" } else { "Saved" },
+            s.info.name,
+            s.info.name
+        ))
     }
 
     fn tool_list_threads(&self, cx: &CallContext<'_>) -> Result<String, String> {

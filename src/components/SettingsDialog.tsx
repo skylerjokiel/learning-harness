@@ -1,14 +1,18 @@
-import { useState } from "react";
-import { isAllowed, type ProviderStatus, type Settings } from "../types";
+import { useEffect, useState } from "react";
+import { api } from "../api";
+import { isAllowed, type ProviderStatus, type Settings, type SkillInfo } from "../types";
 
 interface Props {
   settings: Settings;
   providers: ProviderStatus[];
+  skills: SkillInfo[];
+  onSkillsChanged: () => void;
+  onError: (e: unknown) => void;
   onClose: () => void;
   onSave: (s: Settings) => void;
 }
 
-export function SettingsDialog({ settings, providers, onClose, onSave }: Props) {
+export function SettingsDialog({ settings, providers, skills, onSkillsChanged, onError, onClose, onSave }: Props) {
   const [draft, setDraft] = useState<Settings>(structuredClone(settings));
   const restricted = draft.allowed_models.length > 0;
   const allModels = providers.flatMap((p) => p.models);
@@ -121,6 +125,8 @@ export function SettingsDialog({ settings, providers, onClose, onSave }: Props) 
           </p>
         </fieldset>
 
+        <SkillsSection skills={skills} onChanged={onSkillsChanged} onError={onError} />
+
         <label>
           Default system prompt
           <textarea
@@ -168,5 +174,150 @@ export function SettingsDialog({ settings, providers, onClose, onSave }: Props) 
         </div>
       </div>
     </div>
+  );
+}
+
+interface SkillDraft {
+  /** The skill being edited, or null for a new one. */
+  original: string | null;
+  name: string;
+  description: string;
+  instructions: string;
+}
+
+/** Skills: listed with their descriptions; user skills can be edited here. Saves at once. */
+function SkillsSection({
+  skills,
+  onChanged,
+  onError,
+}: {
+  skills: SkillInfo[];
+  onChanged: () => void;
+  onError: (e: unknown) => void;
+}) {
+  const [dir, setDir] = useState("");
+  const [draft, setDraft] = useState<SkillDraft | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.skillsDir().then(setDir).catch(onError);
+  }, [onError]);
+
+  const edit = async (name: string) => {
+    try {
+      const s = await api.getSkill(name);
+      setProblem(null);
+      setDraft({
+        original: s.builtin ? null : s.name,
+        name: s.name,
+        description: s.description,
+        instructions: s.instructions,
+      });
+    } catch (e) {
+      onError(e);
+    }
+  };
+
+  const save = async () => {
+    if (!draft) return;
+    try {
+      await api.saveSkill(draft.name.trim(), draft.description, draft.instructions);
+      if (draft.original && draft.original !== draft.name.trim()) await api.deleteSkill(draft.original);
+      setDraft(null);
+      setProblem(null);
+      onChanged();
+    } catch (e) {
+      setProblem(String(e));
+    }
+  };
+
+  const remove = async (name: string) => {
+    try {
+      await api.deleteSkill(name);
+      onChanged();
+    } catch (e) {
+      onError(e);
+    }
+  };
+
+  return (
+    <fieldset>
+      <legend>Skills</legend>
+      <p className="muted small">
+        Type <code>/</code> (or <code>{"\\"}</code>) at the start of a message to run a skill. Models also see each
+        skill&apos;s description and can load one when it fits. Run <code>/create-skill</code> to have Claude write one
+        with you.
+      </p>
+      <div className="skills-list">
+        {skills.map((s) => (
+          <div key={s.name} className="skill-row">
+            <div className="skill-row-main">
+              <span className="skill-row-name">
+                /{s.name}
+                {s.builtin && <span className="badge">built-in</span>}
+              </span>
+              <span className="skill-row-desc">{s.description}</span>
+            </div>
+            <div className="skill-row-actions">
+              <button className="ghost" onClick={() => edit(s.name)}>
+                {s.builtin ? "Customize" : "Edit"}
+              </button>
+              {!s.builtin && (
+                <button className="ghost" onClick={() => remove(s.name)}>
+                  Delete
+                </button>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+      {draft ? (
+        <div className="skill-editor">
+          <label>
+            Name (what you type after the slash)
+            <input
+              placeholder="release-notes"
+              value={draft.name}
+              onChange={(e) => setDraft({ ...draft, name: e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-") })}
+            />
+          </label>
+          <label>
+            Description (what it does, then &ldquo;Use when&hellip;&rdquo;)
+            <textarea
+              rows={3}
+              value={draft.description}
+              onChange={(e) => setDraft({ ...draft, description: e.target.value })}
+            />
+          </label>
+          <label>
+            Instructions (Markdown)
+            <textarea
+              rows={8}
+              value={draft.instructions}
+              onChange={(e) => setDraft({ ...draft, instructions: e.target.value })}
+            />
+          </label>
+          {problem && <p className="small error-text">{problem}</p>}
+          <div className="row end">
+            <button className="ghost" onClick={() => setDraft(null)}>
+              Cancel
+            </button>
+            <button className="primary" onClick={save} disabled={!draft.name.trim()}>
+              Save skill
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="row">
+          <button
+            className="ghost"
+            onClick={() => setDraft({ original: null, name: "", description: "", instructions: "" })}
+          >
+            New skill
+          </button>
+        </div>
+      )}
+      {dir && <p className="muted small">Saved in {dir}. Each skill is a folder with a SKILL.md.</p>}
+    </fieldset>
   );
 }

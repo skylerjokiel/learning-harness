@@ -5,8 +5,11 @@
 // family log and report back; mention another primary's title and it sends
 // that thread a message.
 
+import createSkillMd from "../crates/harness-core/skills/create-skill/SKILL.md?raw";
 import {
   isAllowed,
+  parseCommand,
+  type Skill,
   type ChatEvent,
   type Message,
   type InboundKind,
@@ -42,6 +45,58 @@ let settings: Settings = {
   thread_tools: true,
   max_wakeups_per_chain: 5,
 };
+
+/** Front matter `description:` and the body of a SKILL.md. */
+function parseSkillMd(name: string, md: string, builtin: boolean): Skill {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/.exec(md);
+  const desc = m ? /^description:\s*(.*)$/m.exec(m[1])?.[1] ?? "" : "";
+  return { name, description: desc.replace(/^"|"$/g, ""), builtin, instructions: (m ? m[2] : md).trim() };
+}
+
+const builtinSkills: Skill[] = [parseSkillMd("create-skill", createSkillMd, true)];
+/** User skills, by name. Seeded with one so the slash menu has something to show. */
+const userSkills = new Map<string, Skill>([
+  [
+    "release-notes",
+    {
+      name: "release-notes",
+      description:
+        "Drafts release notes from merged PRs, grouped by feature, fix and breaking change. Use when the user asks for release notes, a changelog or \"what shipped\".",
+      builtin: false,
+      instructions: "# Release notes\n\n1. List merged PRs since the last tag.\n2. Group them: Features, Fixes, Breaking.\n3. One line each, user-facing words.",
+    },
+  ],
+  [
+    "review-pr",
+    {
+      name: "review-pr",
+      description: "Reviews a pull request for bugs, missing tests and unclear names. Use when the user asks for a code review or shares a PR link.",
+      builtin: false,
+      instructions: "# Review a PR\n\nCheck correctness first, then tests, then naming.",
+    },
+  ],
+]);
+
+function skillList(): Skill[] {
+  const all = new Map(builtinSkills.map((s) => [s.name, s]));
+  for (const s of userSkills.values()) all.set(s.name, s);
+  return [...all.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function findSkill(name: string): Skill {
+  const s = skillList().find((x) => x.name === name);
+  if (!s) throw `no skill named /${name} (type / to see the skills you have)`;
+  return s;
+}
+
+function saveSkill(name: string, description: string, instructions: string): Skill {
+  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)) throw `invalid skill: "${name}" is not a valid skill name`;
+  if (!description.trim()) throw "invalid skill: the description is empty";
+  if (!instructions.trim()) throw "invalid skill: the instructions are empty";
+  const s: Skill = { name, description: description.trim(), builtin: false, instructions: instructions.trim() };
+  userSkills.set(name, s);
+  return s;
+}
 
 const inbox = new Map<string, Message[]>();
 const logs = new Map<string, LogEntry[]>();
@@ -223,6 +278,10 @@ function runTool(thread: Thread, chain: string, call: Call): string {
       const status = deliver(sub, [inbound(thread, "task", chain, i.task)]);
       return `Started sub-thread "${sub.title}" (thread_id ${sub.id}). ${status}`;
     }
+    case "save_skill": {
+      const s = saveSkill(i.name, i.description, i.instructions);
+      return `Saved the skill /${s.name}. The user can run it by typing /${s.name} at the start of a message.`;
+    }
     case "send_to_primary": {
       const target = get(i.thread_id);
       return `Delivered to "${target.title}". ${deliver(target, [inbound(thread, "message", chain, i.message)])}`;
@@ -290,6 +349,43 @@ function mockTurn(thread: Thread, chain: string, byUser: boolean) {
         `"${from.title}" asked me something. I'll answer it.`,
         `Answered **${from.title}**.`,
       );
+  }
+  if (last?.skill) {
+    const cmd = parseCommand(text);
+    const input = cmd?.rest.trim() ?? "";
+    if (last.skill.name === "create-skill") {
+      if (!input)
+        return done(
+          "The user wants a new skill but didn't say what for.",
+          "Happy to help you make a skill. A few quick questions:\n\n" +
+            "1. What task should it handle? Two or three example requests help.\n" +
+            "2. What does a good result look like?\n" +
+            "3. Any rules or formats it must follow?",
+        );
+      const name = input.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").split("-").slice(0, 3).join("-") || "my-skill";
+      return toolRound(
+        thread,
+        chain,
+        byUser,
+        [
+          {
+            name: "save_skill",
+            input: {
+              name,
+              description: `Handles ${input}. Use when the user asks about ${input}.`,
+              instructions: `# ${input}\n\n1. Restate the goal.\n2. Do the task.\n3. Check the result against the request.`,
+            },
+          },
+        ],
+        "The browser mock skips the questions and saves a canned skill.",
+        `Saved **/${name}**. Type \`/${name}\` to run it. (In the real app ${thread.model} would ask you a few questions and show you a draft first.)`,
+      );
+    }
+    return done(
+      `The user ran /${last.skill.name}.`,
+      `Running **/${last.skill.name}** (browser mock, canned reply). Its instructions start:\n\n> ${last.skill.instructions.split("\n").find((l) => l.trim())?.replace(/^#+\s*/, "") ?? ""}` +
+        (input ? `\n\nYour input: ${input}` : ""),
+    );
   }
   const target = settings.thread_tools && !thread.parent_id ? mentionedPrimary(thread, text) : undefined;
   if (target) {
@@ -402,13 +498,33 @@ export const mockBackend = {
         if (!isAllowed(settings, t.model)) throw `${t.model} is not in the allowed models (change this in Settings)`;
         if (running.has(t.id)) throw "a reply is already being generated in this thread";
         const text = String(args.text).trim();
+        const cmd = parseCommand(text);
+        const skill = cmd ? findSkill(cmd.name) : undefined;
         if (t.messages.length === 0 && t.title === "New thread") t.title = text.split("\n")[0].slice(0, 48);
-        t.messages.push({ id: uid(), role: "user", parts: [{ type: "text", text }], created_at: now() });
+        t.messages.push({
+          id: uid(),
+          role: "user",
+          parts: [{ type: "text", text }],
+          created_at: now(),
+          skill: skill && { name: skill.name, instructions: skill.instructions },
+        });
         const snapshot = touch(t);
         running.set(t.id, () => {});
         setTimeout(() => mockTurn(t, uid(), true), 50);
         return r(snapshot);
       }
+      case "list_skills":
+        return r(skillList().map(({ instructions: _, ...info }) => info));
+      case "get_skill":
+        return r(findSkill(args.name));
+      case "save_skill":
+        return r(saveSkill(args.name, args.description, args.instructions));
+      case "delete_skill": {
+        if (!userSkills.delete(args.name)) throw `${args.name} is built in and can't be deleted`;
+        return r(undefined);
+      }
+      case "skills_dir":
+        return r("~/Library/Application Support/dev.simpleharness.app/skills");
       case "stop_generation": {
         const stop = running.get(args.threadId);
         stop?.();

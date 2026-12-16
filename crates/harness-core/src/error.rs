@@ -25,6 +25,12 @@ pub enum Error {
     #[error("invalid settings: {0}")]
     InvalidSettings(String),
 
+    #[error("no skill named /{0} (type / to see the skills you have)")]
+    SkillNotFound(String),
+
+    #[error("invalid skill: {0}")]
+    InvalidSkill(String),
+
     #[error("a reply is already being generated in this thread")]
     Busy,
 

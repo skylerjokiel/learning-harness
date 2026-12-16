@@ -4,6 +4,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::skills::SkillUse;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
@@ -80,6 +82,9 @@ pub struct Message {
     /// Set on a user-role message that another thread sent here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_thread: Option<ThreadRef>,
+    /// Set on a user message that ran a skill with a slash command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill: Option<SkillUse>,
 }
 
 /// Why another thread put a message in this one.
@@ -122,6 +127,7 @@ impl Message {
             usage: None,
             error: None,
             from_thread: None,
+            skill: None,
         }
     }
 

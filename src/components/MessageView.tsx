@@ -1,7 +1,7 @@
 import { memo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { isToolResults, type InboundKind, type Message, type Part } from "../types";
+import { isToolResults, parseCommand, type InboundKind, type Message, type Part } from "../types";
 
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
   return (
@@ -50,6 +50,8 @@ const TOOL_LABELS: Record<string, string> = {
   post_to_log: "Posted to the log",
   read_log: "Read the log",
   set_status: "Set status",
+  load_skill: "Loaded skill",
+  save_skill: "Saved skill",
 };
 
 const INBOUND_LABELS: Record<InboundKind, string> = {
@@ -89,6 +91,10 @@ function ToolCallView({
   const target = typeof call.input.thread_id === "string" ? call.input.thread_id : null;
   const message = shownText(call);
   const spawnedTitle = call.name === "spawn_subthread" && typeof call.input.title === "string" ? call.input.title : null;
+  const skillName =
+    (call.name === "load_skill" || call.name === "save_skill") && typeof call.input.name === "string"
+      ? `/${call.input.name.replace(/^[/\\]/, "")}${typeof call.input.file === "string" ? ` · ${call.input.file}` : ""}`
+      : null;
   const status = !result ? "running" : result.is_error ? "error" : "ok";
   return (
     <div className={`tool ${status}`}>
@@ -101,12 +107,13 @@ function ToolCallView({
           <ThreadLink id={target} title={titles.get(target) ?? "a deleted thread"} onOpen={onOpenThread} />
         )}
         {spawnedTitle && <strong>{spawnedTitle}</strong>}
+        {skillName && <strong className="tool-skill">{skillName}</strong>}
         <button className="link tool-toggle" onClick={() => setOpen((o) => !o)}>
           {open ? "Hide details" : "Details"}
         </button>
       </div>
       {message && <div className="tool-message">{message}</div>}
-      {result && (result.is_error || ["send_to_primary", "spawn_subthread", "ask_primary"].includes(call.name)) && (
+      {result && (result.is_error || ["send_to_primary", "spawn_subthread", "ask_primary", "save_skill"].includes(call.name)) && (
         <div className="tool-result">{result.content}</div>
       )}
       {open && (
@@ -160,7 +167,7 @@ export function MessageView({ message, results, titles, onOpenThread }: MessageP
   }
   const isUser = message.role === "user";
   return (
-    <div className={`msg ${message.role} ${message.error ? "failed" : ""}`}>
+    <div className={`msg ${message.role} ${message.error ? "failed" : ""} ${message.skill ? "has-skill" : ""}`}>
       {!isUser && (
         <div className="msg-meta">
           {message.model}
@@ -179,14 +186,25 @@ export function MessageView({ message, results, titles, onOpenThread }: MessageP
         ) : p.type === "tool_call" ? (
           <ToolCallView key={i} call={p} result={results.get(p.id)} titles={titles} onOpenThread={onOpenThread} />
         ) : p.type === "tool_result" ? null : isUser ? (
-          <div key={i} className="user-text">
-            {p.text}
-          </div>
+          <UserText key={i} text={p.text} skill={message.skill?.name} />
         ) : (
           <Markdown key={i} text={p.text} />
         ),
       )}
+      {message.skill && <div className="skill-ran">Ran the {message.skill.name} skill</div>}
       {message.error && <div className="msg-error">{message.error}</div>}
+    </div>
+  );
+}
+
+/** A user message; the slash command that ran a skill is shown as a chip. */
+function UserText({ text, skill }: { text: string; skill?: string }) {
+  const cmd = skill ? parseCommand(text) : null;
+  if (!cmd || cmd.name !== skill) return <div className="user-text">{text}</div>;
+  return (
+    <div className="user-text">
+      <span className="skill-chip">/{cmd.name}</span>
+      {cmd.rest}
     </div>
   );
 }

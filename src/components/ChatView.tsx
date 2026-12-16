@@ -5,6 +5,7 @@ import {
   type Part,
   type ProviderStatus,
   type Settings,
+  type SkillInfo,
   type Thread,
   type ThreadSummary,
 } from "../types";
@@ -28,6 +29,8 @@ interface Props {
   onOpenThread: (id: string) => void;
   providers: ProviderStatus[];
   settings: Settings | null;
+  /** Skills the composer offers after a slash. */
+  skills: SkillInfo[];
   live?: LiveReply;
   onSend: (text: string) => Promise<boolean>;
   onStop: () => void;
@@ -42,6 +45,7 @@ export function ChatView({
   onOpenThread,
   providers,
   settings,
+  skills,
   live,
   onSend,
   onStop,
@@ -82,7 +86,7 @@ export function ChatView({
           <h1>Simple AI Harness</h1>
           <p className="muted">Start a thread to chat with Claude.</p>
         </div>
-        <Composer busy={false} onSend={onSend} onStop={onStop} />
+        <Composer busy={false} skills={skills} onSend={onSend} onStop={onStop} />
       </div>
     );
   }
@@ -207,7 +211,7 @@ export function ChatView({
         )}
       </div>
 
-      <Composer busy={!!live} onSend={onSend} onStop={onStop} />
+      <Composer busy={!!live} skills={skills} onSend={onSend} onStop={onStop} />
     </div>
   );
 }

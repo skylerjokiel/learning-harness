@@ -188,11 +188,65 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .md a { color: var(--accent); }
 
 .composer {
-  display: flex; gap: 8px; align-items: flex-end;
+  position: relative; display: flex; gap: 8px; align-items: flex-end;
   padding: 12px max(20px, calc((100% - 780px) / 2)) 16px;
   border-top: 1px solid var(--border);
 }
-.composer textarea { flex: 1; resize: none; padding: 10px 12px; border-radius: 12px; line-height: 1.4; }
+/* The textarea's text is transparent; a mirror div behind it draws the same
+   text so the slash command can be highlighted. Both share box metrics. */
+.composer-input { position: relative; flex: 1; display: flex; min-width: 0; }
+.composer textarea,
+.composer-mirror {
+  font: inherit; font-size: 14px; line-height: 1.4; letter-spacing: normal;
+  padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px;
+  white-space: pre-wrap; overflow-wrap: break-word; word-break: normal; tab-size: 4;
+}
+.composer textarea {
+  position: relative; flex: 1; resize: none; background: transparent;
+  color: transparent; caret-color: var(--text); overflow-y: auto;
+}
+.composer textarea::placeholder { color: var(--muted); }
+.composer textarea::selection { background: color-mix(in srgb, var(--accent) 30%, transparent); color: transparent; }
+.composer-mirror {
+  position: absolute; inset: 0; overflow: hidden; color: var(--text);
+  background: var(--surface); border-color: transparent; pointer-events: none;
+}
+.skill-token { border-radius: 4px; color: inherit; padding: 0; box-shadow: 0 0 0 1px currentColor inset; }
+/* No font-weight change: the highlighted text must stay as wide as the textarea's. */
+.skill-token.known { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); box-shadow: none; }
+.skill-token.pending { background: color-mix(in srgb, var(--accent) 8%, transparent); color: var(--accent); box-shadow: none; }
+.skill-token.unknown { background: transparent; color: var(--danger); box-shadow: none; text-decoration: underline wavy; text-underline-offset: 3px; }
+
+.skill-menu {
+  position: absolute; left: max(20px, calc((100% - 780px) / 2)); right: max(20px, calc((100% - 780px) / 2)); bottom: calc(100% - 6px); z-index: 5;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12); padding: 6px; max-height: 320px; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 2px;
+}
+.skill-menu-head { font-size: 12px; font-weight: 600; padding: 4px 8px 6px; display: flex; gap: 10px; align-items: baseline; }
+.skill-menu-head .muted { font-weight: 400; }
+.skill-menu-empty { font-size: 13px; padding: 6px 8px 8px; }
+.composer .skill-option {
+  height: auto; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left;
+  border: none; border-radius: 8px; padding: 7px 10px; background: none;
+}
+.composer .skill-option.selected { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.skill-option-name { font-weight: 600; font-size: 13px; color: var(--accent); display: flex; align-items: center; gap: 6px; }
+.skill-option-desc { font-size: 12px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.badge { font-size: 10px; font-weight: 500; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; }
+
+.user-text .skill-chip { color: var(--accent); font-weight: 600; background: color-mix(in srgb, var(--accent) 14%, transparent); border-radius: 4px; padding: 0 3px; }
+.skill-ran { font-size: 11px; color: var(--muted); margin-top: 3px; text-align: right; }
+.msg.user.has-skill { flex-direction: column; align-items: flex-end; }
+
+.skills-list { display: flex; flex-direction: column; gap: 6px; }
+.skill-row { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+.skill-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.skill-row-name { font-weight: 600; font-size: 13px; display: flex; gap: 6px; align-items: center; }
+.skill-row-desc { font-size: 12px; color: var(--muted); }
+.skill-row-actions { display: flex; gap: 6px; }
+.skill-row-actions button { padding: 2px 10px; font-size: 12px; }
+.dialog code, .skill-menu code { font-size: 12px; }
 .composer button { height: 40px; padding: 0 18px; border-radius: 12px; }
 
 /* Dialog */
@@ -208,3 +262,5 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .dialog label.check { flex-direction: row; align-items: center; gap: 8px; }
 .dialog .checks { display: flex; flex-direction: column; gap: 6px; padding-left: 24px; }
 option:disabled { color: var(--muted); }
+.skill-editor { display: flex; flex-direction: column; gap: 8px; }
+.error-text { color: var(--danger); }

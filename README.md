@@ -18,6 +18,8 @@ models, ...) can be added without touching the rest of the app.
 - Threads working together (see below): a status board of the other primary
   threads, sub-threads a primary can start, a shared log per family, and a
   cap on automatic wake-ups so threads can't run away talking to each other
+- Skills (see below): type `/` to pick a saved set of instructions and run
+  it; a built-in `/create-skill` writes new ones with you
 
 ## Run it
 
@@ -100,6 +102,28 @@ starts a fresh budget of `max_wakeups_per_chain` (5 by default, set in
 Settings). When it runs out, messages are still delivered but nothing else
 starts, and the sender is told so. Set it to 0 to stop all automatic turns,
 or turn the thread tools off entirely.
+
+### Skills
+
+A skill is a folder with a `SKILL.md`: front matter with a `name` and a
+`description`, then Markdown instructions, plus any reference files. It is
+the same layout Claude Code uses, so skills can be copied across. User skills
+live in the app's data folder under `skills/`; built-in ones are compiled in
+from `crates/harness-core/skills/` (today just `create-skill`), and a user
+skill with the same name replaces a built-in.
+
+- **Run one**: start a message with `/name` (or `\name`). Typing the slash
+  opens a menu of skills with their descriptions; arrows choose, Tab or Enter
+  picks. A known command is highlighted; an unknown one is underlined and is
+  refused on send without touching the thread.
+- **What the model sees**: the thread keeps the message as typed and records
+  the skill's instructions on it; the request puts those instructions in
+  front of the user's text. Old messages replay the instructions as they were
+  when they ran.
+- **Models use skills too**: every request has a `load_skill` tool whose
+  description lists each skill, so a model can load one when a request fits,
+  and a `save_skill` tool, which `/create-skill` uses to save what it writes.
+- **Manage them** in Settings: list, edit, customize a built-in, delete.
 
 ### Claude request settings
 
