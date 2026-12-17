@@ -25,7 +25,7 @@ pub const MODERN_VERSION: &str = "2026-07-28";
 /// The newest handshake-based revision, offered to older servers.
 pub const LEGACY_VERSION: &str = "2025-11-25";
 
-const CLIENT_NAME: &str = "simple-ai-harness";
+const CLIENT_NAME: &str = "learning-harness";
 
 /// JSON-RPC error codes the modern spec reserves; seeing one means the
 /// server is modern even though the request failed.

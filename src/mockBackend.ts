@@ -75,7 +75,7 @@ let settings: Settings = {
       transport: "stdio",
       command: "npx",
       args: ["-y", "@modelcontextprotocol/server-memory"],
-      env: { MEMORY_FILE_PATH: "~/Library/Application Support/dev.simpleharness.app/memory.jsonl" },
+      env: { MEMORY_FILE_PATH: "~/Library/Application Support/dev.learningharness.app/memory.jsonl" },
       approval: "allow_read_only",
     },
     {
@@ -952,7 +952,7 @@ export const mockBackend = {
         return r(undefined);
       }
       case "skills_dir":
-        return r("~/Library/Application Support/dev.simpleharness.app/skills");
+        return r("~/Library/Application Support/dev.learningharness.app/skills");
       case "inspect_request": {
         const t = get(args.threadId);
         const idx = t.messages.findIndex((m) => m.id === args.messageId);

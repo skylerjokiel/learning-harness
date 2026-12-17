@@ -45,7 +45,7 @@ export function Sidebar(p: Props) {
   return (
     <aside className="sidebar">
       <div className="sidebar-head">
-        <span className="brand">Simple Harness</span>
+        <span className="brand">Learning Harness</span>
         <button className="primary" onClick={p.onNew} title="New thread">
           + New
         </button>
