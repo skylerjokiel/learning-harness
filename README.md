@@ -184,7 +184,7 @@ skill with the same name replaces a built-in.
   retries once.
 - **Manage them** in Settings: list, edit, customize a built-in, delete.
 
-![Settings: default model, allowed models, thread tools and skills](docs/screenshots/readme/settings.png)
+![Settings: sections on the left (models, threads, skills, integrations, API keys), the chosen one on the right](docs/screenshots/readme/settings.png)
 
 ### Tools and MCP servers
 

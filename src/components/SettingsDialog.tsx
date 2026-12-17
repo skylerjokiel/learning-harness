@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { api } from "../api";
 import {
   isAllowed,
@@ -40,158 +40,226 @@ export function SettingsDialog({ settings, providers, skills, onSkillsChanged, o
       providers: { ...d.providers, [id]: { ...d.providers[id], [field]: value || undefined } },
     }));
 
+  // Escape closes the dialog without saving, like Cancel.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const [section, setSection] = useState<SectionId>("models");
+
+  // Every pane stays mounted (only the active one is shown), so a half-filled
+  // skill or server form survives a trip to another section.
+  const pane = (id: SectionId, body: ReactNode) => (
+    <section className="settings-pane" hidden={section !== id} aria-labelledby={`settings-tab-${id}`}>
+      <div className="settings-pane-head">
+        <h3>{SECTIONS.find((x) => x.id === id)!.title}</h3>
+        <p className="muted small">{SECTIONS.find((x) => x.id === id)!.blurb}</p>
+      </div>
+      {body}
+    </section>
+  );
+
   return (
     <div className="overlay" onClick={onClose}>
-      <div className="dialog" onClick={(e) => e.stopPropagation()}>
-        <h2>Settings</h2>
+      <div className="dialog settings-dialog" role="dialog" aria-label="Settings" onClick={(e) => e.stopPropagation()}>
+        <nav className="settings-nav" role="tablist" aria-orientation="vertical">
+          <h2>Settings</h2>
+          {SECTIONS.map((x) => (
+            <button
+              key={x.id}
+              id={`settings-tab-${x.id}`}
+              role="tab"
+              aria-selected={section === x.id}
+              className={`settings-tab ${section === x.id ? "active" : ""}`}
+              onClick={() => setSection(x.id)}
+            >
+              {x.title}
+            </button>
+          ))}
+        </nav>
 
-        <label>
-          Default model for new threads
-          <select
-            value={`${draft.default_provider}::${draft.default_model}`}
-            onChange={(e) => {
-              const [p, m] = e.target.value.split("::");
-              setDraft({ ...draft, default_provider: p, default_model: m });
-            }}
-          >
-            {providers.map((p) => (
-              <optgroup key={p.id} label={p.display_name}>
-                {p.models.map((m) => (
-                  <option key={m.id} value={`${p.id}::${m.id}`} disabled={!isAllowed(draft, m.id)}>
-                    {m.display_name}
-                    {isAllowed(draft, m.id) ? "" : " (not allowed)"}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
-        </label>
+        <div className="settings-main">
+          <div className="settings-body">
+            {pane(
+              "models",
+              <>
+                <label>
+                  Default model for new threads
+                  <select
+                    value={`${draft.default_provider}::${draft.default_model}`}
+                    onChange={(e) => {
+                      const [p, m] = e.target.value.split("::");
+                      setDraft({ ...draft, default_provider: p, default_model: m });
+                    }}
+                  >
+                    {providers.map((p) => (
+                      <optgroup key={p.id} label={p.display_name}>
+                        {p.models.map((m) => (
+                          <option key={m.id} value={`${p.id}::${m.id}`} disabled={!isAllowed(draft, m.id)}>
+                            {m.display_name}
+                            {isAllowed(draft, m.id) ? "" : " (not allowed)"}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                </label>
 
-        <fieldset>
-          <legend>Allowed models</legend>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={restricted}
-              onChange={(e) => setAllowed(e.target.checked ? [draft.default_model] : [])}
-            />
-            Only allow these models (keeps testing cheap)
-          </label>
-          {restricted && (
-            <div className="checks">
-              {allModels.map((m) => (
-                <label key={m.id} className="check">
+                <fieldset>
+                  <legend>Allowed models</legend>
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      checked={restricted}
+                      onChange={(e) => setAllowed(e.target.checked ? [draft.default_model] : [])}
+                    />
+                    Only allow these models (keeps testing cheap)
+                  </label>
+                  {restricted && (
+                    <div className="checks">
+                      {allModels.map((m) => (
+                        <label key={m.id} className="check">
+                          <input
+                            type="checkbox"
+                            checked={draft.allowed_models.includes(m.id)}
+                            disabled={draft.allowed_models.length === 1 && draft.allowed_models[0] === m.id}
+                            onChange={(e) =>
+                              setAllowed(
+                                e.target.checked
+                                  ? [...draft.allowed_models, m.id]
+                                  : draft.allowed_models.filter((x) => x !== m.id),
+                              )
+                            }
+                          />
+                          {m.display_name}
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                  <p className="muted small">
+                    {restricted
+                      ? "Other models stay visible but can't be picked or called."
+                      : "Every model can be used."}
+                  </p>
+                </fieldset>
+
+                <label>
+                  Default system prompt
+                  <textarea
+                    rows={5}
+                    value={draft.default_system_prompt ?? ""}
+                    onChange={(e) => setDraft({ ...draft, default_system_prompt: e.target.value || undefined })}
+                  />
+                </label>
+              </>,
+            )}
+
+            {pane(
+              "threads",
+              <>
+                <label className="check">
                   <input
                     type="checkbox"
-                    checked={draft.allowed_models.includes(m.id)}
-                    disabled={draft.allowed_models.length === 1 && draft.allowed_models[0] === m.id}
+                    checked={draft.thread_tools}
+                    onChange={(e) => setDraft({ ...draft, thread_tools: e.target.checked })}
+                  />
+                  Give threads the status board, sub-threads and the shared log
+                </label>
+                <label className="narrow">
+                  Automatic wake-ups per message you send
+                  <input
+                    type="number"
+                    min={0}
+                    max={50}
+                    value={draft.max_wakeups_per_chain}
+                    disabled={!draft.thread_tools}
                     onChange={(e) =>
-                      setAllowed(
-                        e.target.checked
-                          ? [...draft.allowed_models, m.id]
-                          : draft.allowed_models.filter((x) => x !== m.id),
-                      )
+                      setDraft({ ...draft, max_wakeups_per_chain: Math.max(0, Math.floor(Number(e.target.value) || 0)) })
                     }
                   />
-                  {m.display_name}
                 </label>
-              ))}
-            </div>
-          )}
-          <p className="muted small">
-            {restricted
-              ? "Other models stay visible but can't be picked or called."
-              : "Every model can be used."}
-          </p>
-        </fieldset>
+                <p className="muted small">
+                  Each time a thread starts a turn in another thread (a sub-thread&apos;s task, a report back, a message
+                  between primaries) it uses one. When they run out, messages are still delivered but nothing else
+                  starts.
+                </p>
+              </>,
+            )}
 
-        <fieldset>
-          <legend>Threads working together</legend>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={draft.thread_tools}
-              onChange={(e) => setDraft({ ...draft, thread_tools: e.target.checked })}
-            />
-            Give threads the status board, sub-threads and the shared log
-          </label>
-          <label>
-            Automatic wake-ups per message you send
-            <input
-              type="number"
-              min={0}
-              max={50}
-              value={draft.max_wakeups_per_chain}
-              disabled={!draft.thread_tools}
-              onChange={(e) =>
-                setDraft({ ...draft, max_wakeups_per_chain: Math.max(0, Math.floor(Number(e.target.value) || 0)) })
-              }
-            />
-          </label>
-          <p className="muted small">
-            Each time a thread starts a turn in another thread (a sub-thread's task, a report back, a message between
-            primaries) it uses one. When they run out, messages are still delivered but nothing else starts.
-          </p>
-        </fieldset>
+            {pane("skills", <SkillsSection skills={skills} onChanged={onSkillsChanged} onError={onError} />)}
 
-        <SkillsSection skills={skills} onChanged={onSkillsChanged} onError={onError} />
+            {pane(
+              "integrations",
+              <McpSection
+                servers={draft.mcp_servers ?? []}
+                saved={settings.mcp_servers ?? []}
+                onChange={(mcp_servers) => setDraft((d) => ({ ...d, mcp_servers }))}
+                onError={onError}
+              />,
+            )}
 
-        <McpSection
-          servers={draft.mcp_servers ?? []}
-          saved={settings.mcp_servers ?? []}
-          onChange={(mcp_servers) => setDraft((d) => ({ ...d, mcp_servers }))}
-          onError={onError}
-        />
+            {pane(
+              "keys",
+              <>
+                {providers.map((p) => (
+                  <fieldset key={p.id}>
+                    <legend>{p.display_name}</legend>
+                    <label>
+                      API key
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        placeholder={p.api_key_env ? `Uses $${p.api_key_env} when empty` : ""}
+                        value={draft.providers[p.id]?.api_key ?? ""}
+                        onChange={(e) => setProvider(p.id, "api_key", e.target.value)}
+                      />
+                    </label>
+                    <label>
+                      Base URL (optional)
+                      <input
+                        placeholder="https://api.anthropic.com"
+                        value={draft.providers[p.id]?.base_url ?? ""}
+                        onChange={(e) => setProvider(p.id, "base_url", e.target.value)}
+                      />
+                    </label>
+                    <p className="muted small">
+                      {p.problem ? `Not ready: ${p.problem}.` : "Ready."} Keys are stored in plain text in the
+                      app&apos;s data folder.
+                    </p>
+                  </fieldset>
+                ))}
+              </>,
+            )}
+          </div>
 
-        <label>
-          Default system prompt
-          <textarea
-            rows={3}
-            value={draft.default_system_prompt ?? ""}
-            onChange={(e) => setDraft({ ...draft, default_system_prompt: e.target.value || undefined })}
-          />
-        </label>
-
-        {providers.map((p) => (
-          <fieldset key={p.id}>
-            <legend>{p.display_name}</legend>
-            <label>
-              API key
-              <input
-                type="password"
-                autoComplete="off"
-                placeholder={p.api_key_env ? `Uses $${p.api_key_env} when empty` : ""}
-                value={draft.providers[p.id]?.api_key ?? ""}
-                onChange={(e) => setProvider(p.id, "api_key", e.target.value)}
-              />
-            </label>
-            <label>
-              Base URL (optional)
-              <input
-                placeholder="https://api.anthropic.com"
-                value={draft.providers[p.id]?.base_url ?? ""}
-                onChange={(e) => setProvider(p.id, "base_url", e.target.value)}
-              />
-            </label>
-            <p className="muted small">
-              {p.problem ? `Not ready: ${p.problem}.` : "Ready."} Keys are stored in plain text in the app's data
-              folder.
-            </p>
-          </fieldset>
-        ))}
-
-        <div className="row end">
-          <button className="ghost" onClick={onClose}>
-            Cancel
-          </button>
-          <button className="primary" onClick={() => onSave(draft)}>
-            Save
-          </button>
+          <div className="settings-footer">
+            <span className="muted small">Skills save as you go; everything else saves with Save.</span>
+            <button className="ghost" onClick={onClose}>
+              Cancel
+            </button>
+            <button className="primary" onClick={() => onSave(draft)}>
+              Save
+            </button>
+          </div>
         </div>
       </div>
     </div>
   );
 }
+
+type SectionId = "models" | "threads" | "skills" | "integrations" | "keys";
+
+const SECTIONS: { id: SectionId; title: string; blurb: string }[] = [
+  { id: "models", title: "Models", blurb: "Which model new threads use, which models can be called, and the default system prompt." },
+  { id: "threads", title: "Threads", blurb: "How threads work together: sub-threads, the status board and the shared log." },
+  { id: "skills", title: "Skills", blurb: "Reusable instructions you run with a slash command." },
+  { id: "integrations", title: "Integrations", blurb: "MCP servers that give models more tools." },
+  { id: "keys", title: "API keys", blurb: "Credentials and endpoints for each model provider." },
+];
 
 interface SkillDraft {
   /** The skill being edited, or null for a new one. */
@@ -257,8 +325,7 @@ function SkillsSection({
   };
 
   return (
-    <fieldset>
-      <legend>Skills</legend>
+    <>
       <p className="muted small">
         Type <code>/</code> (or <code>{"\\"}</code>) at the start of a message to run a skill. Models also see each
         skill&apos;s description and can load one when it fits. Run <code>/create-skill</code> to have Claude write one
@@ -334,7 +401,7 @@ function SkillsSection({
         </div>
       )}
       {dir && <p className="muted small">Saved in {dir}. Each skill is a folder with a SKILL.md.</p>}
-    </fieldset>
+    </>
   );
 }
 
@@ -512,11 +579,9 @@ function McpSection({
     !servers.some((s) => s.name === draft.name.trim() && s.name !== draft.original);
 
   return (
-    <fieldset>
-      <legend>Integrations</legend>
+    <>
       <p className="muted small">
-        Integrations are MCP servers: they give models more tools. Add one below, or any other MCP server as a program
-        the app starts (stdio) or a URL (Streamable HTTP). A thread gets the tools of the integrations turned on when it
+        Add one below, or any other MCP server as a program the app starts (stdio) or a URL (Streamable HTTP). A thread gets the tools of the integrations turned on when it
         starts; models see them as <code>mcp__server__tool</code>.
       </p>
       <IntegrationPicker
@@ -701,7 +766,7 @@ function McpSection({
         New threads get the servers' tools; existing threads keep the tools they started with. Headers and environment
         values are stored in plain text, like API keys.
       </p>
-    </fieldset>
+    </>
   );
 }
 
