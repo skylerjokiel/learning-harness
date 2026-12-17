@@ -90,7 +90,7 @@ export function ChatView({
     return (
       <div className="chat empty">
         <div className="welcome">
-          <h1>Simple AI Harness</h1>
+          <h1>Learning Harness</h1>
           <p className="muted">Start a thread to chat with Claude.</p>
         </div>
         <Composer busy={false} skills={skills} onSend={onSend} onStop={onStop} />

@@ -1,6 +1,6 @@
 //! # harness-core
 //!
-//! The provider-agnostic heart of the Simple AI Harness. It knows nothing about
+//! The provider-agnostic heart of the Learning Harness. It knows nothing about
 //! Tauri or any GUI; the desktop app (and, later, a CLI or tests) drive it.
 //!
 //! The moving parts:

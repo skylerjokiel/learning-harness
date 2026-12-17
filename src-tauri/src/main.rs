@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    simple_ai_harness_lib::run()
+    learning_harness_lib::run()
 }

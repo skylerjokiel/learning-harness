@@ -1,6 +1,6 @@
 [package]
 name = "harness-core"
-description = "Provider-agnostic core of the Simple AI Harness: threads, storage and model providers."
+description = "Provider-agnostic core of the Learning Harness: threads, storage and model providers."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

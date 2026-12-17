@@ -4,6 +4,8 @@
 //! errors into strings. Streaming replies reach the window as `chat-event`
 //! events carrying a [`ChatEvent`].
 
+mod migrate;
+
 use std::sync::Arc;
 
 use harness_core::harness::ChatEvent;
@@ -179,6 +181,7 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
+            migrate::move_old_data_dir(&data_dir);
             let harness = Harness::open(data_dir, ProviderRegistry::with_defaults())?;
             app.manage(Arc::new(harness));
             Ok(())
@@ -206,5 +209,5 @@ pub fn run() {
             inspect_request,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running the Simple AI Harness");
+        .expect("error while running the Learning Harness");
 }
