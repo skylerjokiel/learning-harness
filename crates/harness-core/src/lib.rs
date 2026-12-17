@@ -21,11 +21,16 @@
 //!   models can load or save with the `load_skill` and `save_skill` tools.
 //! * [`tools`]: the coordination tools. Primary (top-level) threads see a
 //!   status board of the other primaries, message them, and start
-//!   sub-threads; a primary and its sub-threads share a [`log`].
+//!   sub-threads; a primary and its sub-threads share a [`log`]. Each thread's
+//!   tool list ([`tools::ToolSet`]) is fixed at its first request.
+//! * [`mcp`]: a client for MCP servers (stdio and Streamable HTTP), whose
+//!   tools models can call next to the built-in ones, with the user's
+//!   approval.
 
 pub mod error;
 pub mod harness;
 pub mod log;
+pub mod mcp;
 pub mod provider;
 pub mod settings;
 pub mod skills;
@@ -34,9 +39,10 @@ pub mod thread;
 pub mod tools;
 
 pub use error::{Error, Result};
-pub use harness::Harness;
+pub use harness::{ApprovalDecision, ApprovalRequest, Harness};
 pub use provider::{ChatRequest, ModelInfo, Provider, ProviderRegistry, StreamEvent};
 pub use settings::Settings;
 pub use skills::{Skill, SkillInfo, SkillStore};
 pub use store::ThreadStore;
 pub use thread::{InboundKind, Message, Part, Role, Thread, ThreadRef, ThreadSummary};
+pub use tools::ToolSet;

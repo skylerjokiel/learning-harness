@@ -31,6 +31,9 @@ pub enum Error {
     #[error("invalid skill: {0}")]
     InvalidSkill(String),
 
+    #[error("MCP: {0}")]
+    Mcp(String),
+
     #[error("a reply is already being generated in this thread")]
     Busy,
 

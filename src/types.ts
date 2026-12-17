@@ -88,8 +88,82 @@ export interface Thread {
   parent_id?: string;
   /** One line the thread's model keeps up to date. */
   status?: string;
+  /** The tools this thread offers its model, fixed at its first request. */
+  tool_set?: ToolSet;
   messages: Message[];
 }
+
+export interface ToolSpec {
+  name: string;
+  description: string;
+  input_schema: Record<string, unknown>;
+}
+
+/** An MCP server's tool in a thread's tool set. */
+export interface McpToolRef {
+  /** The name the model sees: mcp__server__tool. */
+  name: string;
+  server: string;
+  tool: string;
+  read_only?: boolean;
+}
+
+export interface ToolSet {
+  tools: ToolSpec[];
+  mcp?: McpToolRef[];
+}
+
+/** `mcp__server__tool` split into its parts, or null for a built-in tool. */
+export function mcpName(name: string): { server: string; tool: string } | null {
+  const m = /^mcp__(.+?)__(.+)$/.exec(name);
+  return m ? { server: m[1], tool: m[2] } : null;
+}
+
+export type McpTransport =
+  | { transport: "stdio"; command: string; args?: string[]; env?: Record<string, string>; cwd?: string }
+  | { transport: "http"; url: string; headers?: Record<string, string> };
+
+/** When the user is asked before a server's tool runs. */
+export type ApprovalMode = "ask" | "allow_read_only" | "allow_all";
+
+export type McpServerConfig = {
+  name: string;
+  enabled: boolean;
+  approval: ApprovalMode;
+  /** Tools the user chose "Always allow" for. */
+  always_allow?: string[];
+} & McpTransport;
+
+export type McpState = "disabled" | "idle" | "connected" | "failed";
+
+export interface McpToolInfo {
+  name: string;
+  title?: string;
+  description: string;
+  read_only: boolean;
+}
+
+export interface McpServerStatus {
+  name: string;
+  state: McpState;
+  error?: string;
+  server_info?: { name: string; version?: string };
+  protocol_version?: string;
+  tools: McpToolInfo[];
+}
+
+/** A tool call waiting for the user to allow it. */
+export interface ApprovalRequest {
+  thread_id: string;
+  call_id: string;
+  tool: string;
+  server: string;
+  server_tool: string;
+  input: Record<string, unknown>;
+  read_only: boolean;
+}
+
+export type ApprovalDecision = "allow_once" | "always_allow" | "deny";
 
 export interface ThreadSummary {
   id: string;
@@ -147,6 +221,8 @@ export interface Settings {
   thread_tools: boolean;
   /** How many times threads may wake each other per message from the user. */
   max_wakeups_per_chain: number;
+  /** MCP servers whose tools models may use. */
+  mcp_servers?: McpServerConfig[];
 }
 
 export const isAllowed = (s: Settings | null, model: string) =>
@@ -158,5 +234,8 @@ export type ChatEvent =
   | { type: "thinking_delta"; thread_id: string; message_id: string; text: string }
   | { type: "notice"; thread_id: string; message_id: string; message: string }
   | { type: "message_added"; thread_id: string; message: Message }
+  | { type: "tool_started"; thread_id: string; call_id: string; name: string }
+  | { type: "approval_requested"; request: ApprovalRequest }
+  | { type: "approval_resolved"; thread_id: string; call_id: string; decision: ApprovalDecision }
   | { type: "log_appended"; primary_id: string; entry: LogEntry }
   | { type: "finished"; thread_id: string; message: Message };

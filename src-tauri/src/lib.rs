@@ -8,8 +8,12 @@ use std::sync::Arc;
 
 use harness_core::harness::ChatEvent;
 use harness_core::log::LogEntry;
+use harness_core::mcp::{McpServerConfig, McpServerStatus};
 use harness_core::provider::ProviderInfo;
-use harness_core::{Harness, ProviderRegistry, Settings, Skill, SkillInfo, Thread, ThreadSummary};
+use harness_core::{
+    ApprovalDecision, ApprovalRequest, Harness, ProviderRegistry, Settings, Skill, SkillInfo,
+    Thread, ThreadSummary,
+};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -48,6 +52,41 @@ async fn get_settings(harness: HarnessState<'_>) -> CmdResult<Settings> {
 #[tauri::command]
 async fn update_settings(harness: HarnessState<'_>, settings: Settings) -> CmdResult<Settings> {
     harness.update_settings(settings).await.map_err(err)
+}
+
+#[tauri::command]
+async fn mcp_status(harness: HarnessState<'_>, connect: bool) -> CmdResult<Vec<McpServerStatus>> {
+    Ok(harness.mcp_status(connect).await)
+}
+
+#[tauri::command]
+async fn reconnect_mcp(harness: HarnessState<'_>, name: String) -> CmdResult<Vec<McpServerStatus>> {
+    Ok(harness.reconnect_mcp(&name).await)
+}
+
+#[tauri::command]
+async fn test_mcp_server(
+    harness: HarnessState<'_>,
+    config: McpServerConfig,
+) -> CmdResult<McpServerStatus> {
+    Ok(harness.test_mcp_server(config).await)
+}
+
+#[tauri::command]
+fn pending_approvals(harness: HarnessState<'_>) -> Vec<ApprovalRequest> {
+    harness.pending_approvals()
+}
+
+#[tauri::command]
+async fn resolve_approval(
+    harness: HarnessState<'_>,
+    call_id: String,
+    decision: ApprovalDecision,
+) -> CmdResult<()> {
+    harness
+        .resolve_approval(&call_id, decision)
+        .await
+        .map_err(err)
 }
 
 #[tauri::command]
@@ -166,14 +205,24 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
-            let harness = Harness::open(data_dir, ProviderRegistry::with_defaults())?;
-            app.manage(Arc::new(harness));
+            let harness = Arc::new(Harness::open(data_dir, ProviderRegistry::with_defaults())?);
+            // Start MCP servers now, so the first message doesn't wait for them.
+            let warm = harness.clone();
+            tauri::async_runtime::spawn(async move {
+                warm.mcp_status(true).await;
+            });
+            app.manage(harness);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             list_providers,
             get_settings,
             update_settings,
+            mcp_status,
+            reconnect_mcp,
+            test_mcp_server,
+            pending_approvals,
+            resolve_approval,
             list_threads,
             get_thread,
             get_log,

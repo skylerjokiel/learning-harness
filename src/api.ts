@@ -4,7 +4,20 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { ChatEvent, LogEntry, ProviderStatus, Settings, Skill, SkillInfo, Thread, ThreadSummary } from "./types";
+import type {
+  ApprovalDecision,
+  ApprovalRequest,
+  ChatEvent,
+  LogEntry,
+  McpServerConfig,
+  McpServerStatus,
+  ProviderStatus,
+  Settings,
+  Skill,
+  SkillInfo,
+  Thread,
+  ThreadSummary,
+} from "./types";
 import { mockBackend } from "./mockBackend";
 
 const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -18,6 +31,14 @@ export const api = {
   listProviders: () => call<ProviderStatus[]>("list_providers"),
   getSettings: () => call<Settings>("get_settings"),
   updateSettings: (settings: Settings) => call<Settings>("update_settings", { settings }),
+  /** Each MCP server's state and tools; with connect, connects first. */
+  mcpStatus: (connect: boolean) => call<McpServerStatus[]>("mcp_status", { connect }),
+  reconnectMcp: (name: string) => call<McpServerStatus[]>("reconnect_mcp", { name }),
+  /** Connect to a server without saving it, list its tools, disconnect. */
+  testMcpServer: (config: McpServerConfig) => call<McpServerStatus>("test_mcp_server", { config }),
+  pendingApprovals: () => call<ApprovalRequest[]>("pending_approvals"),
+  resolveApproval: (callId: string, decision: ApprovalDecision) =>
+    call<void>("resolve_approval", { callId, decision }),
   listThreads: () => call<ThreadSummary[]>("list_threads"),
   getThread: (id: string) => call<Thread>("get_thread", { id }),
   getLog: (primaryId: string) => call<LogEntry[]>("get_log", { primaryId }),

@@ -5,6 +5,8 @@ interface Props {
   threads: ThreadSummary[];
   activeId: string | null;
   busy: Set<string>;
+  /** Threads with a tool call waiting for the user. */
+  waiting: Set<string>;
   isMock: boolean;
   onSelect: (id: string) => void;
   onNew: () => void;
@@ -72,7 +74,11 @@ export function Sidebar(p: Props) {
             ) : (
               <>
                 <div className="thread-title">
-                  {p.busy.has(t.id) && <span className="dot" title="Working" />}
+                  {p.waiting.has(t.id) ? (
+                    <span className="dot waiting" title="Waiting for you to allow a tool" />
+                  ) : (
+                    p.busy.has(t.id) && <span className="dot" title="Working" />
+                  )}
                   {sub && (
                     <span className="sub-mark" aria-hidden>
                       ↳

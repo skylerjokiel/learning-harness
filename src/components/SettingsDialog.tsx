@@ -1,6 +1,14 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import { isAllowed, type ProviderStatus, type Settings, type SkillInfo } from "../types";
+import {
+  isAllowed,
+  type ApprovalMode,
+  type McpServerConfig,
+  type McpServerStatus,
+  type ProviderStatus,
+  type Settings,
+  type SkillInfo,
+} from "../types";
 
 interface Props {
   settings: Settings;
@@ -126,6 +134,13 @@ export function SettingsDialog({ settings, providers, skills, onSkillsChanged, o
         </fieldset>
 
         <SkillsSection skills={skills} onChanged={onSkillsChanged} onError={onError} />
+
+        <McpSection
+          servers={draft.mcp_servers ?? []}
+          saved={settings.mcp_servers ?? []}
+          onChange={(mcp_servers) => setDraft((d) => ({ ...d, mcp_servers }))}
+          onError={onError}
+        />
 
         <label>
           Default system prompt
@@ -318,6 +333,365 @@ function SkillsSection({
         </div>
       )}
       {dir && <p className="muted small">Saved in {dir}. Each skill is a folder with a SKILL.md.</p>}
+    </fieldset>
+  );
+}
+
+const APPROVAL_LABELS: Record<ApprovalMode, string> = {
+  ask: "Ask before every tool",
+  allow_read_only: "Ask unless the tool is read-only",
+  allow_all: "Never ask",
+};
+
+/** The editable form of a server: list fields as text. */
+interface McpDraft {
+  /** The server being edited, or null for a new one. */
+  original: string | null;
+  name: string;
+  kind: "stdio" | "http";
+  command: string;
+  args: string;
+  env: string;
+  url: string;
+  headers: string;
+  approval: ApprovalMode;
+}
+
+const toDraft = (s: McpServerConfig): McpDraft => ({
+  original: s.name,
+  name: s.name,
+  kind: s.transport,
+  command: s.transport === "stdio" ? s.command : "",
+  args: s.transport === "stdio" ? (s.args ?? []).join("\n") : "",
+  env:
+    s.transport === "stdio"
+      ? Object.entries(s.env ?? {})
+          .map(([k, v]) => `${k}=${v}`)
+          .join("\n")
+      : "",
+  url: s.transport === "http" ? s.url : "",
+  headers:
+    s.transport === "http"
+      ? Object.entries(s.headers ?? {})
+          .map(([k, v]) => `${k}: ${v}`)
+          .join("\n")
+      : "",
+  approval: s.approval,
+});
+
+const lines = (t: string) =>
+  t
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+function pairs(t: string, sep: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const l of lines(t)) {
+    const i = l.indexOf(sep);
+    if (i > 0) out[l.slice(0, i).trim()] = l.slice(i + 1).trim();
+  }
+  return out;
+}
+
+function fromDraft(d: McpDraft, old?: McpServerConfig): McpServerConfig {
+  const base = { name: d.name.trim(), enabled: old?.enabled ?? true, approval: d.approval, always_allow: old?.always_allow };
+  return d.kind === "stdio"
+    ? { ...base, transport: "stdio", command: d.command.trim(), args: lines(d.args), env: pairs(d.env, "=") }
+    : { ...base, transport: "http", url: d.url.trim(), headers: pairs(d.headers, ":") };
+}
+
+const summary = (s: McpServerConfig) =>
+  s.transport === "stdio" ? [s.command, ...(s.args ?? [])].join(" ") : s.url;
+
+function StateChip({ status }: { status?: McpServerStatus }) {
+  const state = status?.state ?? "idle";
+  const label = {
+    connected: `Connected · ${status?.tools.length ?? 0} tools`,
+    failed: "Failed",
+    disabled: "Off",
+    idle: "Not connected",
+  }[state];
+  return <span className={`mcp-state ${state}`}>{label}</span>;
+}
+
+function ToolList({ status }: { status: McpServerStatus }) {
+  return (
+    <div className="mcp-tools">
+      {status.server_info && (
+        <div className="muted small">
+          {status.server_info.name} {status.server_info.version} · MCP {status.protocol_version}
+        </div>
+      )}
+      {status.tools.map((t) => (
+        <div key={t.name} className="tools-row" title={t.description}>
+          <code>{t.name}</code>
+          {t.read_only && <span className="badge">read-only</span>}
+          <span className="muted">{t.description.split("\n")[0]}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** MCP servers: listed with their state and tools; edits are saved with the dialog. */
+function McpSection({
+  servers,
+  saved,
+  onChange,
+  onError,
+}: {
+  servers: McpServerConfig[];
+  saved: McpServerConfig[];
+  onChange: (s: McpServerConfig[]) => void;
+  onError: (e: unknown) => void;
+}) {
+  const [status, setStatus] = useState<McpServerStatus[]>([]);
+  const [connecting, setConnecting] = useState(false);
+  const [open, setOpen] = useState<string | null>(null);
+  const [draft, setDraft] = useState<McpDraft | null>(null);
+  const [tested, setTested] = useState<McpServerStatus | null>(null);
+  const [testing, setTesting] = useState(false);
+
+  useEffect(() => {
+    api.mcpStatus(false).then(setStatus).catch(onError);
+  }, [onError]);
+
+  const connectAll = async () => {
+    setConnecting(true);
+    try {
+      setStatus(await api.mcpStatus(true));
+    } catch (e) {
+      onError(e);
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  const reconnect = async (name: string) => {
+    try {
+      setStatus(await api.reconnectMcp(name));
+    } catch (e) {
+      onError(e);
+    }
+  };
+
+  const test = async () => {
+    if (!draft) return;
+    setTesting(true);
+    setTested(null);
+    try {
+      setTested(await api.testMcpServer(fromDraft(draft)));
+    } catch (e) {
+      onError(e);
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const apply = () => {
+    if (!draft) return;
+    const old = servers.find((s) => s.name === draft.original);
+    const next = fromDraft(draft, old);
+    onChange(draft.original ? servers.map((s) => (s.name === draft.original ? next : s)) : [...servers, next]);
+    setDraft(null);
+    setTested(null);
+  };
+
+  const update = (name: string, patch: Partial<McpServerConfig>) =>
+    onChange(servers.map((s) => (s.name === name ? ({ ...s, ...patch } as McpServerConfig) : s)));
+
+  const unsaved = JSON.stringify(servers) !== JSON.stringify(saved);
+  const draftValid =
+    !!draft &&
+    /^[A-Za-z0-9_-]{1,32}$/.test(draft.name.trim()) &&
+    (draft.kind === "stdio" ? !!draft.command.trim() : /^https?:\/\//.test(draft.url.trim())) &&
+    !servers.some((s) => s.name === draft.name.trim() && s.name !== draft.original);
+
+  return (
+    <fieldset>
+      <legend>MCP servers</legend>
+      <p className="muted small">
+        MCP servers give models more tools: a program the app starts (stdio) or a server at a URL (Streamable HTTP). A
+        thread gets the tools of the servers turned on when it starts; models see them as{" "}
+        <code>mcp__server__tool</code>.
+      </p>
+      <div className="skills-list">
+        {servers.length === 0 && <p className="muted small">No servers yet.</p>}
+        {servers.map((s) => {
+          const st = status.find((x) => x.name === s.name);
+          return (
+            <div key={s.name} className="mcp-row">
+              <div className="mcp-row-head">
+                <label className="check" title="Turn this server on or off">
+                  <input type="checkbox" checked={s.enabled} onChange={(e) => update(s.name, { enabled: e.target.checked })} />
+                  <strong>{s.name}</strong>
+                </label>
+                <span className="badge">{s.transport === "stdio" ? "stdio" : "HTTP"}</span>
+                <StateChip status={s.enabled ? st : { name: s.name, state: "disabled", tools: [] }} />
+                <div className="skill-row-actions">
+                  {st?.state === "connected" && (
+                    <button className="ghost" onClick={() => setOpen(open === s.name ? null : s.name)}>
+                      {open === s.name ? "Hide tools" : "Tools"}
+                    </button>
+                  )}
+                  {s.enabled && saved.some((x) => x.name === s.name) && (
+                    <button className="ghost" onClick={() => reconnect(s.name)}>
+                      Reconnect
+                    </button>
+                  )}
+                  <button
+                    className="ghost"
+                    onClick={() => {
+                      setDraft(toDraft(s));
+                      setTested(null);
+                    }}
+                  >
+                    Edit
+                  </button>
+                  <button className="ghost" onClick={() => onChange(servers.filter((x) => x.name !== s.name))}>
+                    Remove
+                  </button>
+                </div>
+              </div>
+              <div className="mcp-row-sub">
+                <code className="mcp-cmd">{summary(s)}</code>
+              </div>
+              <div className="mcp-row-sub">
+                <select
+                  value={s.approval}
+                  onChange={(e) => update(s.name, { approval: e.target.value as ApprovalMode })}
+                >
+                  {Object.entries(APPROVAL_LABELS).map(([v, l]) => (
+                    <option key={v} value={v}>
+                      {l}
+                    </option>
+                  ))}
+                </select>
+                {(s.always_allow?.length ?? 0) > 0 && (
+                  <span className="muted small">
+                    Always allowed: {s.always_allow!.join(", ")}{" "}
+                    <button className="link" onClick={() => update(s.name, { always_allow: [] })}>
+                      Reset
+                    </button>
+                  </span>
+                )}
+              </div>
+              {st?.state === "failed" && st.error && <pre className="mcp-error">{st.error}</pre>}
+              {open === s.name && st && <ToolList status={st} />}
+            </div>
+          );
+        })}
+      </div>
+
+      {draft ? (
+        <div className="skill-editor">
+          <label>
+            Name (letters, digits, - and _)
+            <input placeholder="github" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
+          </label>
+          <div className="row">
+            <label className="check">
+              <input type="radio" checked={draft.kind === "stdio"} onChange={() => setDraft({ ...draft, kind: "stdio" })} />
+              Start a program (stdio)
+            </label>
+            <label className="check">
+              <input type="radio" checked={draft.kind === "http"} onChange={() => setDraft({ ...draft, kind: "http" })} />
+              Connect to a URL (HTTP)
+            </label>
+          </div>
+          {draft.kind === "stdio" ? (
+            <>
+              <label>
+                Command
+                <input placeholder="npx" value={draft.command} onChange={(e) => setDraft({ ...draft, command: e.target.value })} />
+              </label>
+              <label>
+                Arguments, one per line
+                <textarea
+                  rows={3}
+                  placeholder={"-y\n@modelcontextprotocol/server-everything"}
+                  value={draft.args}
+                  onChange={(e) => setDraft({ ...draft, args: e.target.value })}
+                />
+              </label>
+              <label>
+                Environment, one NAME=value per line
+                <textarea rows={2} value={draft.env} onChange={(e) => setDraft({ ...draft, env: e.target.value })} />
+              </label>
+            </>
+          ) : (
+            <>
+              <label>
+                URL
+                <input placeholder="https://example.com/mcp" value={draft.url} onChange={(e) => setDraft({ ...draft, url: e.target.value })} />
+              </label>
+              <label>
+                Headers, one Name: value per line
+                <textarea
+                  rows={2}
+                  placeholder="Authorization: Bearer …"
+                  value={draft.headers}
+                  onChange={(e) => setDraft({ ...draft, headers: e.target.value })}
+                />
+              </label>
+            </>
+          )}
+          <label>
+            Approval
+            <select value={draft.approval} onChange={(e) => setDraft({ ...draft, approval: e.target.value as ApprovalMode })}>
+              {Object.entries(APPROVAL_LABELS).map(([v, l]) => (
+                <option key={v} value={v}>
+                  {l}
+                </option>
+              ))}
+            </select>
+          </label>
+          {tested &&
+            (tested.state === "connected" ? (
+              <div className="mcp-tested ok">
+                Connected. {tested.tools.length} tools:
+                <ToolList status={tested} />
+              </div>
+            ) : (
+              <pre className="mcp-error">{tested.error}</pre>
+            ))}
+          <div className="row end">
+            <button className="ghost" onClick={test} disabled={!draftValid || testing}>
+              {testing ? "Testing…" : "Test connection"}
+            </button>
+            <button className="ghost" onClick={() => (setDraft(null), setTested(null))}>
+              Cancel
+            </button>
+            <button className="primary" onClick={apply} disabled={!draftValid}>
+              {draft.original ? "Update server" : "Add server"}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="row">
+          <button
+            className="ghost"
+            onClick={() =>
+              setDraft({ original: null, name: "", kind: "stdio", command: "", args: "", env: "", url: "", headers: "", approval: "ask" })
+            }
+          >
+            Add server
+          </button>
+          {servers.some((s) => s.enabled) && (
+            <button className="ghost" onClick={connectAll} disabled={connecting || unsaved}>
+              {connecting ? "Connecting…" : "Connect all"}
+            </button>
+          )}
+        </div>
+      )}
+      <p className="muted small">
+        {unsaved
+          ? "Save to apply your changes. "
+          : ""}
+        New threads get the servers' tools; existing threads keep the tools they started with. Headers and environment
+        values are stored in plain text, like API keys.
+      </p>
     </fieldset>
   );
 }

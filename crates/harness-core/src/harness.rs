@@ -22,12 +22,15 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::log::{LogEntry, LogKind, LogStore};
-use crate::provider::{ChatRequest, Completion, ProviderInfo, ProviderRegistry, StreamEvent};
+use crate::mcp::{self, McpManager, McpServerConfig, McpServerStatus, McpState};
+use crate::provider::{
+    ChatRequest, Completion, ProviderInfo, ProviderRegistry, StreamEvent, ToolSpec,
+};
 use crate::settings::Settings;
 use crate::skills::{self, Skill, SkillInfo, SkillStore, SkillUse};
 use crate::store::ThreadStore;
 use crate::thread::{title_from, Message, Part, Role, Thread, ThreadSummary, DEFAULT_TITLE};
-use crate::tools::{skill_tool_specs, tool_specs, CallContext};
+use crate::tools::{skill_tool_specs, tool_specs, CallContext, McpToolRef, ToolSet};
 use crate::{Error, Result};
 
 /// Progress of an assistant turn, for the UI.
@@ -59,10 +62,47 @@ pub enum ChatEvent {
     /// that called tools, the tools' results, or a message from another
     /// thread.
     MessageAdded { thread_id: String, message: Message },
+    /// A tool started running (after the user approved it, if needed).
+    ToolStarted {
+        thread_id: String,
+        call_id: String,
+        name: String,
+    },
+    /// A tool call waits for the user to allow or deny it.
+    ApprovalRequested { request: ApprovalRequest },
+    /// The user answered, or the turn was stopped (`Deny`).
+    ApprovalResolved {
+        thread_id: String,
+        call_id: String,
+        decision: ApprovalDecision,
+    },
     /// An entry was added to the shared log of `primary_id`'s family.
     LogAppended { primary_id: String, entry: LogEntry },
     /// The turn ended. `message.error` is set if it failed or was stopped.
     Finished { thread_id: String, message: Message },
+}
+
+/// A tool call the user has to allow first.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ApprovalRequest {
+    pub thread_id: String,
+    pub call_id: String,
+    /// The name the model used, such as `mcp__notes__search`.
+    pub tool: String,
+    pub server: String,
+    /// The tool's name on its server.
+    pub server_tool: String,
+    pub input: serde_json::Value,
+    pub read_only: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalDecision {
+    AllowOnce,
+    /// Allow, and don't ask again for this tool of this server.
+    AlwaysAllow,
+    Deny,
 }
 
 /// Most model calls in one turn. Each tool round is one call.
@@ -85,6 +125,15 @@ pub struct Harness {
     pub(crate) inbox: Mutex<HashMap<String, Vec<Message>>>,
     /// Wake-ups used so far, by chain id.
     chains: Mutex<HashMap<String, u32>>,
+    /// Connections to the user's MCP servers.
+    pub(crate) mcp: McpManager,
+    /// Tool calls waiting for the user, by call id.
+    approvals: Mutex<HashMap<String, PendingApproval>>,
+}
+
+struct PendingApproval {
+    request: ApprovalRequest,
+    answer: tokio::sync::oneshot::Sender<ApprovalDecision>,
 }
 
 impl Harness {
@@ -93,12 +142,15 @@ impl Harness {
     pub fn open(data_dir: impl Into<PathBuf>, registry: ProviderRegistry) -> Result<Self> {
         let data_dir = data_dir.into();
         let settings_path = data_dir.join("settings.json");
+        let settings = Settings::load(&settings_path)?;
         Ok(Self {
+            mcp: McpManager::new(&settings.mcp_servers),
+            approvals: Mutex::new(HashMap::new()),
             store: ThreadStore::new(data_dir.join("threads"))?,
             logs: LogStore::new(data_dir.join("logs"))?,
             skills: SkillStore::new(data_dir.join("skills"))?,
             registry,
-            settings: RwLock::new(Settings::load(&settings_path)?),
+            settings: RwLock::new(settings),
             settings_path,
             write_lock: AsyncMutex::new(()),
             running: Mutex::new(HashMap::new()),
@@ -125,9 +177,172 @@ impl Harness {
                 settings.default_model
             )));
         }
+        mcp::validate(&settings.mcp_servers).map_err(Error::InvalidSettings)?;
         settings.save(&self.settings_path)?;
         *self.settings.write().await = settings.clone();
+        self.mcp.sync(&settings.mcp_servers);
         Ok(settings)
+    }
+
+    // ----- MCP servers ----------------------------------------------------------
+
+    /// Each configured server's state and tools. With `connect`, first
+    /// connects to the enabled servers that aren't connected.
+    pub async fn mcp_status(&self, connect: bool) -> Vec<McpServerStatus> {
+        let servers = self.settings.read().await.mcp_servers.clone();
+        self.mcp.status(&servers, connect).await
+    }
+
+    /// Drop a server's connection and connect again.
+    pub async fn reconnect_mcp(&self, name: &str) -> Vec<McpServerStatus> {
+        self.mcp.disconnect(name).await;
+        let _ = self.mcp.connection(name).await;
+        self.mcp_status(false).await
+    }
+
+    /// Try a server configuration without saving it: connect, list its tools,
+    /// disconnect.
+    pub async fn test_mcp_server(&self, config: McpServerConfig) -> McpServerStatus {
+        if let Err(e) = mcp::validate(std::slice::from_ref(&config)) {
+            return mcp::status_of(&config.name, McpState::Failed, None, Some(e));
+        }
+        match mcp::connect(&config).await {
+            Ok(c) => {
+                let s = mcp::status_of(&config.name, McpState::Connected, Some(&c), None);
+                c.client.close().await;
+                s
+            }
+            Err(e) => mcp::status_of(&config.name, McpState::Failed, None, Some(e)),
+        }
+    }
+
+    /// Tool calls waiting for the user.
+    pub fn pending_approvals(&self) -> Vec<ApprovalRequest> {
+        let mut v: Vec<ApprovalRequest> = self
+            .approvals
+            .lock()
+            .unwrap()
+            .values()
+            .map(|p| p.request.clone())
+            .collect();
+        v.sort_by(|a, b| a.call_id.cmp(&b.call_id));
+        v
+    }
+
+    /// The user's answer to an [`ApprovalRequest`]. "Always allow" is saved
+    /// in the server's settings.
+    pub async fn resolve_approval(&self, call_id: &str, decision: ApprovalDecision) -> Result<()> {
+        let pending = self
+            .approvals
+            .lock()
+            .unwrap()
+            .remove(call_id)
+            .ok_or_else(|| Error::Mcp("that tool call is no longer waiting".into()))?;
+        if decision == ApprovalDecision::AlwaysAllow {
+            let mut settings = self.settings().await;
+            if let Some(server) = settings
+                .mcp_servers
+                .iter_mut()
+                .find(|s| s.name == pending.request.server)
+            {
+                if !server.always_allow.contains(&pending.request.server_tool) {
+                    server
+                        .always_allow
+                        .push(pending.request.server_tool.clone());
+                }
+                settings.save(&self.settings_path)?;
+                *self.settings.write().await = settings.clone();
+                self.mcp.sync(&settings.mcp_servers);
+            }
+        }
+        let _ = pending.answer.send(decision);
+        Ok(())
+    }
+
+    /// Ask the user about a tool call and wait for the answer. Stopping the
+    /// turn counts as a no.
+    pub(crate) async fn ask_approval(
+        &self,
+        request: ApprovalRequest,
+        token: &CancellationToken,
+        emit: &Emit,
+    ) -> ApprovalDecision {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (thread_id, call_id) = (request.thread_id.clone(), request.call_id.clone());
+        self.approvals.lock().unwrap().insert(
+            call_id.clone(),
+            PendingApproval {
+                request: request.clone(),
+                answer: tx,
+            },
+        );
+        emit(ChatEvent::ApprovalRequested { request });
+        let decision = tokio::select! {
+            d = rx => d.unwrap_or(ApprovalDecision::Deny),
+            _ = token.cancelled() => ApprovalDecision::Deny,
+        };
+        self.approvals.lock().unwrap().remove(&call_id);
+        emit(ChatEvent::ApprovalResolved {
+            thread_id,
+            call_id,
+            decision,
+        });
+        decision
+    }
+
+    /// The tools a thread offers from now on: built-in tools per the current
+    /// settings, plus the tools of each enabled MCP server that answers. Also
+    /// returns a note for each server that didn't.
+    async fn build_tool_set(&self, thread: &Thread) -> (ToolSet, Vec<String>) {
+        let settings = self.settings().await;
+        let mut tools = if settings.thread_tools {
+            tool_specs(thread.is_primary())
+        } else {
+            Vec::new()
+        };
+        tools.extend(skill_tool_specs());
+        let mut set = ToolSet {
+            tools,
+            mcp: Vec::new(),
+        };
+        let mut notes = Vec::new();
+        for (server, conn) in self.mcp.connect_all().await {
+            let conn = match conn {
+                Ok(c) => c,
+                Err(e) => {
+                    notes.push(format!(
+                        "The MCP server \"{server}\" could not be reached, so its tools aren't in \
+                         this thread: {}",
+                        e.lines().next().unwrap_or_default()
+                    ));
+                    continue;
+                }
+            };
+            for t in &conn.tools {
+                let name = mcp::exposed_name(&server, &t.name);
+                if set.tools.iter().any(|x| x.name == name) {
+                    continue;
+                }
+                let mut description = if t.description.trim().is_empty() {
+                    t.title.clone().unwrap_or_else(|| t.name.clone())
+                } else {
+                    t.description.clone()
+                };
+                description = format!("[MCP server \"{server}\"] {description}");
+                set.tools.push(ToolSpec {
+                    name: name.clone(),
+                    description,
+                    input_schema: t.input_schema.clone(),
+                });
+                set.mcp.push(McpToolRef {
+                    name,
+                    server: server.clone(),
+                    tool: t.name.clone(),
+                    read_only: t.read_only,
+                });
+            }
+        }
+        (set, notes)
     }
 
     /// `None` if the provider can be used now, else why not.
@@ -474,6 +689,7 @@ impl Harness {
                                     thread: &thread,
                                     chain,
                                     emit: &emit,
+                                    token: &token,
                                 };
                                 self.run_tool(&cx, id, name, input).await
                             }
@@ -547,6 +763,33 @@ impl Harness {
         });
 
         let mut thread = thread;
+        // Fix the thread's tools at its first request.
+        if thread.tool_set.is_none() {
+            let (set, notes) = self.build_tool_set(&thread).await;
+            for note in notes {
+                emit(ChatEvent::Notice {
+                    thread_id: thread_id.to_string(),
+                    message_id: message_id.clone(),
+                    message: note,
+                });
+            }
+            match self
+                .modify(thread_id, move |t| {
+                    t.tool_set.get_or_insert(set);
+                })
+                .await
+            {
+                Ok(t) => thread = t,
+                Err(e) => {
+                    let mut m = Message::user("");
+                    m.id = message_id;
+                    m.role = Role::Assistant;
+                    m.parts.clear();
+                    m.error = Some(e.to_string());
+                    return m;
+                }
+            }
+        }
         let mut partial = Partial::default();
         let mut outcome = tokio::select! {
             r = self.generate(&thread, thread_id, &message_id, emit, &mut partial) => r,
@@ -659,12 +902,11 @@ impl Harness {
     ) -> Result<Completion> {
         let provider = self.registry.get(&thread.provider)?;
         let settings = self.settings.read().await.provider(&thread.provider);
-        let mut tools = if self.settings.read().await.thread_tools {
-            tool_specs(thread.is_primary())
-        } else {
-            Vec::new()
-        };
-        tools.extend(skill_tool_specs());
+        let tools = thread
+            .tool_set
+            .as_ref()
+            .map(|s| s.tools.clone())
+            .unwrap_or_default();
         let request = ChatRequest {
             model: thread.model.clone(),
             system: thread.system_prompt.clone(),

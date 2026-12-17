@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::skills::SkillUse;
+use crate::tools::ToolSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -196,6 +197,11 @@ pub struct Thread {
     /// instead of failing the request.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub drop_mismatched_thinking: bool,
+    /// The tools this thread offers its model, fixed at its first request so
+    /// every later request sends the same list (Claude's reasoning is bound
+    /// to it, and prompt caching needs it). `None` until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_set: Option<ToolSet>,
     pub messages: Vec<Message>,
 }
 
@@ -215,6 +221,7 @@ impl Thread {
             parent_id: None,
             status: None,
             drop_mismatched_thinking: false,
+            tool_set: None,
             messages: Vec::new(),
         }
     }
