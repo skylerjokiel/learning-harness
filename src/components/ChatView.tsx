@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { RoleBadge } from "./RoleBadge";
 import {
   isAllowed,
   type LogEntry,
@@ -63,6 +64,8 @@ export function ChatView({
     return map;
   }, [thread?.messages]);
   const titles = useMemo(() => new Map(threads.map((t) => [t.id, t.title])), [threads]);
+  const roles = useMemo(() => new Map(threads.map((t) => [t.id, t.role])), [threads]);
+  const subCount = threads.filter((t) => t.parent_id === thread?.id).length;
   const status = threads.find((t) => t.id === thread?.id)?.status;
   const [showSystem, setShowSystem] = useState(false);
   const [showLog, setShowLog] = useState(false);
@@ -107,16 +110,26 @@ export function ChatView({
       <div className="chat">
         <header className="chat-head">
           <div className="chat-title">
-            <h2 title={thread.title}>{thread.title}</h2>
+            <div className="chat-title-row">
+              <RoleBadge role={roles.get(thread.id)} />
+              <h2 title={thread.title}>{thread.title}</h2>
+            </div>
             {thread.parent_id ? (
               <div className="chat-sub">
-                Sub-thread of{" "}
+                Works for the orchestrator{" "}
                 <button className="link thread-link" onClick={() => onOpenThread(thread.parent_id!)}>
                   {titles.get(thread.parent_id) ?? "a deleted thread"}
                 </button>
+                {status && ` · ${status}`}
               </div>
             ) : (
-              status && <div className="chat-sub">{status}</div>
+              (status || subCount > 0) && (
+                <div className="chat-sub">
+                  {[subCount > 0 && `Runs ${subCount} sub-thread${subCount > 1 ? "s" : ""}`, status]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </div>
+              )
             )}
           </div>
           <div className="chat-controls">
@@ -200,7 +213,7 @@ export function ChatView({
           </div>
         )}
 
-        {showLog && <LogPanel log={log} onOpenThread={onOpenThread} />}
+        {showLog && <LogPanel log={log} roles={roles} onOpenThread={onOpenThread} />}
 
         <div
           className="messages"
@@ -217,6 +230,7 @@ export function ChatView({
               message={m}
               results={results}
               titles={titles}
+              roles={roles}
               onOpenThread={onOpenThread}
               onInspect={inspectMessage}
               inspected={!!inspect && m.id === focusId}
@@ -262,7 +276,15 @@ const LOG_LABELS: Record<LogEntry["kind"], string> = {
   status: "set status",
 };
 
-function LogPanel({ log, onOpenThread }: { log: LogEntry[]; onOpenThread: (id: string) => void }) {
+function LogPanel({
+  log,
+  roles,
+  onOpenThread,
+}: {
+  log: LogEntry[];
+  roles: Map<string, string>;
+  onOpenThread: (id: string) => void;
+}) {
   const end = useRef<HTMLDivElement>(null);
   useEffect(() => {
     end.current?.scrollIntoView({ block: "nearest" });
@@ -278,9 +300,12 @@ function LogPanel({ log, onOpenThread }: { log: LogEntry[]; onOpenThread: (id: s
         <div key={e.seq} className={`log-entry ${e.kind}`}>
           <span className="log-seq">#{e.seq}</span>
           <span className="log-time">{new Date(e.at).toLocaleTimeString()}</span>
-          <button className="link thread-link" onClick={() => onOpenThread(e.thread_id)}>
-            {e.thread_title}
-          </button>
+          <span className="log-who">
+            <RoleBadge role={e.thread_role || roles.get(e.thread_id)} />
+            <button className="link thread-link" onClick={() => onOpenThread(e.thread_id)}>
+              {e.thread_title}
+            </button>
+          </span>
           <span className="log-kind">{LOG_LABELS[e.kind]}</span>
           <span className="log-text">{e.text}</span>
         </div>

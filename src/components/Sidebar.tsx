@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { ThreadSummary } from "../types";
+import { RoleBadge } from "./RoleBadge";
 
 interface Props {
   threads: ThreadSummary[];
@@ -80,16 +81,19 @@ export function Sidebar(p: Props) {
                   )}
                   {t.title}
                 </div>
-                {t.status ? (
-                  <div className="thread-status" title={t.status}>
-                    {t.status}
-                  </div>
-                ) : (
-                  <div className="thread-meta">
-                    {ago(t.updated_at)} · {t.message_count} msg
-                    {!sub && subCount.get(t.id) ? ` · ${subCount.get(t.id)} sub` : ""}
-                  </div>
-                )}
+                <div className="thread-meta">
+                  <RoleBadge role={t.role} />
+                  {t.status ? (
+                    <span className="thread-status" title={t.status}>
+                      {t.status}
+                    </span>
+                  ) : (
+                    <span>
+                      {ago(t.updated_at)} · {t.message_count} msg
+                      {!sub && subCount.get(t.id) ? ` · ${subCount.get(t.id)} sub` : ""}
+                    </span>
+                  )}
+                </div>
                 <div className="thread-actions">
                   <button
                     className="icon"
