@@ -818,26 +818,36 @@ export function Inspector({
   return (
     <aside className="inspector" aria-label="Inspector">
       <div className="insp-head">
-        <div className="insp-tabs" role="tablist">
-          <button role="tab" aria-selected={tab === "thread"} className={tab === "thread" ? "on" : ""} onClick={() => onTab("thread")}>
-            Thread
-          </button>
-          <button role="tab" aria-selected={tab === "request"} className={tab === "request" ? "on" : ""} onClick={() => onTab("request")}>
-            Request{call ? ` #${call.n}` : ""}
-          </button>
-          <button
-            role="tab"
-            aria-selected={tab === "threads"}
-            className={tab === "threads" ? "on" : ""}
-            onClick={() => onTab("threads")}
-            title="What this thread's orchestrator and sub-threads say to each other"
-          >
-            Between threads{log.length ? ` (${log.length})` : ""}
+        <div className="insp-title-row">
+          <span className="insp-title">Inspect</span>
+          <button className="icon" onClick={onClose} title="Close the inspector" aria-label="Close the inspector">
+            ✕
           </button>
         </div>
-        <button className="icon" onClick={onClose} title="Close the inspector" aria-label="Close the inspector">
-          ✕
-        </button>
+        <div className="insp-tabs" role="tablist" aria-label="Inspector views">
+          {(
+            [
+              { id: "thread", label: "Thread", hint: "All calls" },
+              { id: "request", label: `Request${call ? ` #${call.n}` : ""}`, hint: "One call" },
+              {
+                id: "threads",
+                label: "Between threads",
+                hint: log.length ? `Agent chat · ${log.length}` : "Agent chat",
+              },
+            ] as { id: InspectorTab; label: string; hint: string }[]
+          ).map((t) => (
+            <button
+              key={t.id}
+              role="tab"
+              aria-selected={tab === t.id}
+              className={tab === t.id ? "on" : ""}
+              onClick={() => onTab(t.id)}
+            >
+              <span className="insp-tab-label">{t.label}</span>
+              <span className="insp-tab-hint">{t.hint}</span>
+            </button>
+          ))}
+        </div>
       </div>
       <div className="insp-body">
         {tab === "threads" ? (
