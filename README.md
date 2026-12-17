@@ -1,4 +1,4 @@
-# Simple AI Harness
+# Learning Harness
 
 A small desktop chat app for learning how AI harnesses work. The core is
 Rust, the shell is [Tauri 2](https://v2.tauri.app), and the UI is React.
@@ -207,6 +207,12 @@ inspector existed show their tokens and content but no timings.
 
 Keys entered in Settings are stored in plain text in the app's data folder
 (`settings.json`). Using the environment variable avoids that.
+
+The data folder is named after the app identifier, `dev.learningharness.app`
+(on macOS `~/Library/Application Support/dev.learningharness.app`). The app
+used to be called Simple AI Harness with identifier `dev.simpleharness.app`;
+on start it moves anything left in that old folder into the new one, never
+overwriting what is already there (`src-tauri/src/migrate.rs`).
 
 ## Adding a provider
 
