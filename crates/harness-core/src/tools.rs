@@ -21,6 +21,20 @@
 //! an inbox until that turn ends, because a message can't be wedged between
 //! a tool call and its result.
 //!
+//! ## The tool set
+//!
+//! Which tools a thread offers is decided once, at its first request, and
+//! kept in [`Thread::tool_set`]: the built-in tools above (as the settings
+//! were then) plus the tools of every MCP server that was enabled and
+//! reachable ([`crate::mcp`]). Later requests send the same list, even if
+//! the settings or servers changed, because Claude's earlier reasoning is
+//! bound to the tools it saw and prompt caching needs an unchanged prefix.
+//! New settings apply to new threads.
+//!
+//! A tool call goes to [`Harness::run_tool`], which sends MCP tools to their
+//! server (after asking the user, if the server's approval setting says so)
+//! and runs built-in tools here.
+//!
 //! To keep threads from running away, every message the user sends starts a
 //! *chain*, and each wake-up a thread causes in another counts against it.
 //! Once a chain has used `max_wakeups_per_chain` (setting, default 5),
@@ -28,9 +42,11 @@
 
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tokio_util::sync::CancellationToken;
 
-use crate::harness::{ChatEvent, Emit, Harness};
+use crate::harness::{ApprovalDecision, ApprovalRequest, ChatEvent, Emit, Harness};
 use crate::log::LogKind;
 use crate::provider::ToolSpec;
 use crate::skills;
@@ -193,12 +209,43 @@ pub fn skill_tool_specs() -> Vec<ToolSpec> {
     ]
 }
 
+/// The tools a thread offers its model. See the module docs.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ToolSet {
+    /// Every tool, as sent to the model.
+    pub tools: Vec<ToolSpec>,
+    /// Which of them belong to MCP servers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp: Vec<McpToolRef>,
+}
+
+/// An MCP server's tool in a [`ToolSet`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct McpToolRef {
+    /// The name the model sees: `mcp__<server>__<tool>`.
+    pub name: String,
+    pub server: String,
+    /// The tool's own name on its server.
+    pub tool: String,
+    /// The server marked it read-only (a hint).
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+impl ToolSet {
+    pub fn mcp_tool(&self, name: &str) -> Option<&McpToolRef> {
+        self.mcp.iter().find(|t| t.name == name)
+    }
+}
+
 /// The turn a tool call is made from.
 pub(crate) struct CallContext<'a> {
     pub thread: &'a Thread,
     /// The chain this turn belongs to.
     pub chain: &'a str,
     pub emit: &'a Emit,
+    /// Cancelled when the user stops the turn.
+    pub token: &'a CancellationToken,
 }
 
 impl CallContext<'_> {
@@ -222,8 +269,106 @@ impl Harness {
         name: &str,
         input: &Value,
     ) -> Part {
+        let mcp = cx
+            .thread
+            .tool_set
+            .as_ref()
+            .and_then(|s| s.mcp_tool(name))
+            .cloned();
+        let result = match (name, mcp) {
+            (_, Some(tool)) => self.tool_mcp(cx, id, &tool, input).await,
+            (name, None) => {
+                (cx.emit)(ChatEvent::ToolStarted {
+                    thread_id: cx.thread.id.clone(),
+                    call_id: id.to_string(),
+                    name: name.to_string(),
+                });
+                self.run_builtin(cx, name, input).await
+            }
+        };
+        let (content, is_error) = match result {
+            Ok(c) => (c, false),
+            Err(e) => (e, true),
+        };
+        Part::ToolResult {
+            tool_call_id: id.to_string(),
+            name: name.to_string(),
+            content,
+            is_error,
+        }
+    }
+
+    /// Run an MCP server's tool, asking the user first if needed. `Ok` with
+    /// the text, or `Err` with the reason for the model.
+    async fn tool_mcp(
+        self: &Arc<Self>,
+        cx: &CallContext<'_>,
+        id: &str,
+        tool: &McpToolRef,
+        input: &Value,
+    ) -> Result<String, String> {
+        let config = self
+            .settings()
+            .await
+            .mcp_server(&tool.server)
+            .cloned()
+            .ok_or_else(|| format!("the MCP server \"{}\" was removed in Settings", tool.server))?;
+        if config.needs_approval(&tool.tool, tool.read_only) {
+            let request = ApprovalRequest {
+                thread_id: cx.thread.id.clone(),
+                call_id: id.to_string(),
+                tool: tool.name.clone(),
+                server: tool.server.clone(),
+                server_tool: tool.tool.clone(),
+                input: input.clone(),
+                read_only: tool.read_only,
+            };
+            match self.ask_approval(request, cx.token, cx.emit).await {
+                ApprovalDecision::AllowOnce | ApprovalDecision::AlwaysAllow => {}
+                ApprovalDecision::Deny => {
+                    return Err(
+                        "The user declined to run this tool. Don't retry it unless they ask; \
+                                ask them what to do instead if it matters."
+                            .into(),
+                    )
+                }
+            }
+        }
+        (cx.emit)(ChatEvent::ToolStarted {
+            thread_id: cx.thread.id.clone(),
+            call_id: id.to_string(),
+            name: tool.name.clone(),
+        });
+        let conn = self
+            .mcp
+            .connection(&tool.server)
+            .await
+            .map_err(|e| format!("could not reach the MCP server \"{}\": {e}", tool.server))?;
+        let spec = conn.tool(&tool.tool).ok_or_else(|| {
+            format!(
+                "the MCP server \"{}\" no longer offers {}",
+                tool.server, tool.tool
+            )
+        })?;
+        let out = tokio::select! {
+            r = conn.client.call_tool(spec, crate::mcp::arguments(input)) => r,
+            _ = cx.token.cancelled() => return Err("Stopped: the user stopped this turn.".into()),
+        }?;
+        if out.is_error {
+            Err(out.text)
+        } else {
+            Ok(out.text)
+        }
+    }
+
+    async fn run_builtin(
+        self: &Arc<Self>,
+        cx: &CallContext<'_>,
+        name: &str,
+        input: &Value,
+    ) -> Result<String, String> {
         let primary = cx.thread.is_primary();
-        let result = match name {
+        match name {
             LIST_THREADS if primary => self.tool_list_threads(cx),
             READ_THREAD if primary => self.tool_read_thread(cx, input),
             SEND_TO_PRIMARY if primary => self.tool_send_to_primary(cx, input).await,
@@ -235,16 +380,6 @@ impl Harness {
             LOAD_SKILL => self.tool_load_skill(input),
             SAVE_SKILL => self.tool_save_skill(input),
             other => Err(format!("{other} is not available in this thread")),
-        };
-        let (content, is_error) = match result {
-            Ok(c) => (c, false),
-            Err(e) => (e, true),
-        };
-        Part::ToolResult {
-            tool_call_id: id.to_string(),
-            name: name.to_string(),
-            content,
-            is_error,
         }
     }
 

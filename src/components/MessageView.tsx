@@ -2,7 +2,7 @@ import { memo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { RoleBadge } from "./RoleBadge";
-import { isToolResults, parseCommand, type InboundKind, type Message, type Part } from "../types";
+import { isToolResults, mcpName, parseCommand, type InboundKind, type Message, type Part } from "../types";
 
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
   return (
@@ -103,6 +103,8 @@ function ToolCallView({
       ? `/${call.input.name.replace(/^[/\\]/, "")}${typeof call.input.file === "string" ? ` · ${call.input.file}` : ""}`
       : null;
   const status = !result ? "running" : result.is_error ? "error" : "ok";
+  const mcp = mcpName(call.name);
+  if (mcp) return <McpToolCallView call={call} result={result} server={mcp.server} tool={mcp.tool} />;
   return (
     <div className={`tool ${status}`}>
       <div className="tool-head">
@@ -126,6 +128,58 @@ function ToolCallView({
       {open && (
         <pre className="tool-details">
           {call.name}({JSON.stringify(call.input, null, 2)})
+          {result ? `\n\n→ ${result.content}` : ""}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+/** The arguments of a call on one line: `a: 1, text: "hi"`. */
+function argsLine(input: Record<string, unknown>): string {
+  return Object.entries(input)
+    .map(([k, v]) => `${k}: ${typeof v === "string" ? JSON.stringify(v) : JSON.stringify(v)}`)
+    .join(", ");
+}
+
+/** A call to an MCP server's tool: server and tool, arguments, and what it returned. */
+function McpToolCallView({
+  call,
+  result,
+  server,
+  tool,
+}: {
+  call: Extract<Part, { type: "tool_call" }>;
+  result?: ToolResult;
+  server: string;
+  tool: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const status = !result ? "running" : result.is_error ? "error" : "ok";
+  const args = argsLine(call.input);
+  return (
+    <div className={`tool mcp ${status}`}>
+      <div className="tool-head">
+        <span className="tool-icon" aria-hidden>
+          {status === "running" ? "…" : status === "error" ? "!" : "✓"}
+        </span>
+        <span className="mcp-badge">MCP</span>
+        <strong>
+          {server} · {tool}
+        </strong>
+        {args && <code className="tool-args">({args.length > 90 ? `${args.slice(0, 90)}…` : args})</code>}
+        <button className="link tool-toggle" onClick={() => setOpen((o) => !o)}>
+          {open ? "Hide details" : "Details"}
+        </button>
+      </div>
+      {result && !open && (
+        <div className={`tool-output ${result.content.split("\n").length > 4 || result.content.length > 400 ? "clipped" : ""}`}>
+          {result.content}
+        </div>
+      )}
+      {open && (
+        <pre className="tool-details">
+          {JSON.stringify(call.input, null, 2)}
           {result ? `\n\n→ ${result.content}` : ""}
         </pre>
       )}

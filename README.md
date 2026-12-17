@@ -24,6 +24,8 @@ models, ...) can be added without touching the rest of the app.
   and the exact HTTP request
 - Skills (see below): type `/` to pick a saved set of instructions and run
   it; a built-in `/create-skill` writes new ones with you
+- MCP servers (see below): add stdio or HTTP servers in Settings and models
+  can call their tools, after you allow each call (or not, per server)
 
 ## Run it
 
@@ -162,6 +164,66 @@ skill with the same name replaces a built-in.
   (`thinking.block_binding.prefix_mismatch_behavior: "drop_block"`) and
   retries once.
 - **Manage them** in Settings: list, edit, customize a built-in, delete.
+
+### Tools and MCP servers
+
+Models get tools from two places: the harness's built-in tools
+(`crates/harness-core/src/tools.rs`: thread coordination and skills) and
+**MCP servers** the user adds in Settings (`crates/harness-core/src/mcp/`).
+
+- **The tool set is fixed per thread.** At a thread's first request the
+  harness builds its list (built-in tools as the settings are then, plus the
+  tools of every enabled MCP server that answers) and stores it in the
+  thread (`Thread.tool_set`). Every later request sends that same list, even if
+  servers or settings change, because Claude's reasoning is bound to the tools
+  it saw and prompt caching needs an unchanged prefix. New settings apply to
+  new threads; the **Tools** button in a thread shows its list.
+- **Naming.** An MCP tool reaches the model as `mcp__<server>__<tool>`, its
+  description prefixed with the server's name.
+- **Transports.** *stdio*: the harness starts the program and speaks
+  newline-delimited JSON-RPC on its stdin/stdout (stderr is kept for error
+  messages; common install folders such as `/opt/homebrew/bin` are added to
+  `PATH`, since apps opened from the Finder get a bare one). *Streamable
+  HTTP*: one POST per message; the answer is JSON or an SSE stream.
+- **Protocol versions.** MCP 2026-07-28 dropped the `initialize` handshake and
+  sessions: every request carries its version and client info in `_meta`, and
+  servers answer `server/discover`. Most servers still speak the older,
+  handshake-based revisions, so the client is dual-era, as the spec suggests:
+  it probes with `server/discover` and falls back to `initialize` (and, over
+  HTTP, the `Mcp-Session-Id` session) when that fails.
+- **Approval.** Each server has a setting: ask before every tool (default),
+  ask unless the server marks the tool read-only, or never ask. When a call
+  needs approval the turn pauses and the thread shows a card: *Allow once*,
+  *Always allow* (saved for that tool) or *Deny* (the model is told the user
+  declined). Stopping the turn denies it.
+- **Not supported yet:** sign-in (OAuth) for remote servers (a token can go
+  in a header), resources and prompts, and servers asking the client for
+  input (elicitation, sampling).
+- **Try it:** `cargo run -p harness-core --example mcp-probe -- npx -y
+  @modelcontextprotocol/server-everything` connects to a server and lists its
+  tools. `target/debug/mock-mcp-server` (built with the crate) is a small
+  notes server for tests and demos; `--legacy`, `--modern-only`, `--http
+  ADDR` and `--sse` pick how it behaves.
+#### Built-in integrations
+
+Settings > Integrations offers a catalog of official MCP servers
+(`crates/harness-core/src/mcp/catalog.rs`) that need no account:
+
+| Integration | Runs | Default |
+| --- | --- | --- |
+| Time | `uvx mcp-server-time` | on, never asks |
+| Web fetch | `uvx mcp-server-fetch` | on, asks before each fetch |
+| Memory | `npx -y @modelcontextprotocol/server-memory` (file in the app's data folder) | on, asks unless read-only |
+| Files | `server-filesystem` on a folder you pick | one click |
+| Git | `uvx mcp-server-git` on a repository you pick | one click |
+| Sequential thinking | `server-sequential-thinking` | one click |
+| GitHub | GitHub's hosted server, with a personal access token | one click |
+
+On first launch the app adds Time, Web fetch and Memory (turned on only if
+`uvx`/`npx` are installed) and records that it did, so removing one sticks.
+Integrations need Node.js (`npx`) or uv (`uvx`); the picker shows an install
+hint when one is missing. Each added integration is an ordinary MCP server
+entry that you can edit.
 
 ### Inspector
 

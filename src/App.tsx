@@ -1,6 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
-import type { ChatEvent, LogEntry, ProviderStatus, Settings, SkillInfo, Thread, ThreadSummary } from "./types";
+import type {
+  ApprovalDecision,
+  ApprovalRequest,
+  ChatEvent,
+  LogEntry,
+  ProviderStatus,
+  Settings,
+  SkillInfo,
+  Thread,
+  ThreadSummary,
+} from "./types";
 import { Sidebar } from "./components/Sidebar";
 import { ChatView, type LiveReply } from "./components/ChatView";
 import { SettingsDialog } from "./components/SettingsDialog";
@@ -17,6 +27,8 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   /** The shared log of the active thread's family. */
   const [log, setLog] = useState<LogEntry[]>([]);
+  /** Tool calls waiting for the user to allow them, in every thread. */
+  const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
 
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
@@ -31,6 +43,7 @@ export default function App() {
     refreshProviders();
     refreshSkills();
     api.getSettings().then(setSettings).catch(report);
+    api.pendingApprovals().then(setApprovals).catch(report);
     api
       .listThreads()
       .then((list) => {
@@ -67,6 +80,20 @@ export default function App() {
         if (e.entry.kind === "status" || e.entry.kind === "spawned") refreshThreads();
         return;
       }
+      if (e.type === "approval_requested") {
+        setApprovals((a) => (a.some((x) => x.call_id === e.request.call_id) ? a : [...a, e.request]));
+        return;
+      }
+      if (e.type === "approval_resolved") {
+        setApprovals((a) => a.filter((x) => x.call_id !== e.call_id));
+        // "Always allow" changed the server's settings.
+        if (e.decision === "always_allow") api.getSettings().then(setSettings).catch(report);
+        return;
+      }
+      if (e.type === "tool_started") {
+        setLive((l) => (l[e.thread_id] ? { ...l, [e.thread_id]: { ...l[e.thread_id], runningTool: e.name } } : l));
+        return;
+      }
       if (e.type === "message_added") {
         // A model saved a skill: show it in the slash menu right away.
         if (e.message.parts.some((p) => p.type === "tool_result" && p.name === "save_skill")) refreshSkills();
@@ -81,7 +108,7 @@ export default function App() {
         // into a fresh live reply.
         setLive((l) =>
           l[e.thread_id] && e.message.id === l[e.thread_id].messageId
-            ? { ...l, [e.thread_id]: { ...l[e.thread_id], text: "", thinking: "", notices: [] } }
+            ? { ...l, [e.thread_id]: { ...l[e.thread_id], text: "", thinking: "", notices: [], runningTool: undefined } }
             : l,
         );
         refreshThreads();
@@ -114,7 +141,14 @@ export default function App() {
         return { ...l, [e.thread_id]: next };
       });
     });
-  }, [refreshThreads, refreshSkills]);
+  }, [refreshThreads, refreshSkills, report]);
+
+  const resolveApproval = (callId: string, decision: ApprovalDecision) =>
+    api.resolveApproval(callId, decision).catch((e) => {
+      // Already answered or the turn ended: drop the stale card.
+      setApprovals((a) => a.filter((x) => x.call_id !== callId));
+      report(e);
+    });
 
   const updateActive = (t: Thread) => {
     setActive(t);
@@ -179,6 +213,7 @@ export default function App() {
         threads={threads}
         activeId={activeId}
         busy={new Set(Object.keys(live))}
+        waiting={new Set(approvals.map((a) => a.thread_id))}
         onSelect={setActiveId}
         onNew={newThread}
         onDelete={deleteThread}
@@ -214,6 +249,8 @@ export default function App() {
           settings={settings}
           skills={skills}
           live={active ? live[active.id] : undefined}
+          approvals={approvals.filter((a) => a.thread_id === active?.id)}
+          onResolveApproval={resolveApproval}
           onSend={send}
           onStop={() => active && api.stopGeneration(active.id).catch(report)}
           onModelChange={(p, m) => active && api.setThreadModel(active.id, p, m).then(updateActive).catch(report)}

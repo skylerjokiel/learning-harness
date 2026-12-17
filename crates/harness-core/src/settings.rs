@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::mcp::McpServerConfig;
 use crate::provider::anthropic;
 use crate::Result;
 
@@ -43,6 +44,15 @@ pub struct Settings {
     /// delivered but start nothing. 0 turns automatic turns off.
     #[serde(default = "default_max_wakeups")]
     pub max_wakeups_per_chain: u32,
+    /// MCP servers whose tools models may use. A thread gets the tools of the
+    /// servers enabled when it makes its first request (see
+    /// [`crate::tools::ToolSet`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<McpServerConfig>,
+    /// Set once the default integrations were added (see
+    /// [`crate::mcp::catalog::defaults`]), so removing them sticks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub integrations_seeded: bool,
 }
 
 fn yes() -> bool {
@@ -69,6 +79,8 @@ impl Default for Settings {
             allowed_models: default_allowed_models(),
             thread_tools: true,
             max_wakeups_per_chain: DEFAULT_MAX_WAKEUPS,
+            mcp_servers: Vec::new(),
+            integrations_seeded: false,
         }
     }
 }
@@ -76,6 +88,10 @@ impl Default for Settings {
 impl Settings {
     pub fn provider(&self, id: &str) -> ProviderSettings {
         self.providers.get(id).cloned().unwrap_or_default()
+    }
+
+    pub fn mcp_server(&self, name: &str) -> Option<&McpServerConfig> {
+        self.mcp_servers.iter().find(|s| s.name == name)
     }
 
     pub fn is_model_allowed(&self, model: &str) -> bool {

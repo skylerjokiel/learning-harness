@@ -9,6 +9,13 @@ import createSkillMd from "../crates/harness-core/skills/create-skill/SKILL.md?r
 import {
   isAllowed,
   parseCommand,
+  type ApprovalDecision,
+  type ApprovalRequest,
+  type Integration,
+  type McpServerConfig,
+  type McpServerStatus,
+  type McpToolInfo,
+  type ToolSet,
   type Skill,
   type ChatEvent,
   type Message,
@@ -58,7 +65,221 @@ let settings: Settings = {
   allowed_models: ["claude-haiku-5-5"],
   thread_tools: true,
   max_wakeups_per_chain: 5,
+  integrations_seeded: true,
+  mcp_servers: [
+    { name: "time", enabled: true, transport: "stdio", command: "uvx", args: ["mcp-server-time"], approval: "allow_all" },
+    { name: "fetch", enabled: true, transport: "stdio", command: "uvx", args: ["mcp-server-fetch"], approval: "ask" },
+    {
+      name: "memory",
+      enabled: true,
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "@modelcontextprotocol/server-memory"],
+      env: { MEMORY_FILE_PATH: "~/Library/Application Support/dev.learningharness.app/memory.jsonl" },
+      approval: "allow_read_only",
+    },
+    {
+      name: "notes",
+      enabled: true,
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "@example/notes-mcp"],
+      approval: "allow_read_only",
+    },
+    {
+      name: "weather",
+      enabled: true,
+      transport: "http",
+      url: "https://weather.example.com/mcp",
+      headers: { Authorization: "Bearer demo" },
+      approval: "ask",
+    },
+  ],
 };
+
+// ----- MCP servers (mock) ------------------------------------------------------
+
+const mcpTools: Record<string, McpToolInfo[]> = {
+  time: [
+    { name: "get_current_time", description: "Get current time in a specific timezone", read_only: true },
+    { name: "convert_time", description: "Convert time between timezones", read_only: true },
+  ],
+  fetch: [{ name: "fetch", description: "Fetches a URL from the internet and optionally extracts its contents as markdown.", read_only: true }],
+  memory: [
+    { name: "create_entities", description: "Create multiple new entities in the knowledge graph.", read_only: false },
+    { name: "add_observations", description: "Add new observations to existing entities.", read_only: false },
+    { name: "search_nodes", description: "Search for nodes in the knowledge graph.", read_only: true },
+    { name: "read_graph", description: "Read the entire knowledge graph.", read_only: true },
+  ],
+  notes: [
+    { name: "save_note", description: "Save a short note for later.", read_only: false },
+    { name: "list_notes", description: "List the saved notes, oldest first.", read_only: true },
+    { name: "search_notes", description: "Find notes that mention a word.", read_only: true },
+  ],
+  weather: [
+    { name: "get_forecast", title: "Forecast", description: "The forecast for a city for the next few days.", read_only: true },
+    { name: "get_alerts", description: "Active weather alerts for a region.", read_only: true },
+  ],
+};
+const mcpConnected = new Set<string>();
+
+const stdioTemplate = (name: string, command: string, args: string[], approval: McpServerConfig["approval"]): McpServerConfig => ({
+  name,
+  enabled: true,
+  transport: "stdio",
+  command,
+  args,
+  approval,
+});
+const NODE_HINT = "Install Node.js (brew install node, or nodejs.org) to get npx.";
+const UV_HINT = "Install uv (brew install uv, or docs.astral.sh/uv) to get uvx.";
+const home = (id: string) => `https://github.com/modelcontextprotocol/servers/tree/main/src/${id}`;
+const integrations: Integration[] = [
+  { id: "time", title: "Time", description: "The current time in any time zone, and converting between zones.", requires: "uvx", available: true, install_hint: UV_HINT, homepage: home("time"), fields: [], default_on: true, template: stdioTemplate("time", "uvx", ["mcp-server-time"], "allow_all") },
+  { id: "fetch", title: "Web fetch", description: "Fetch a web page and read it as Markdown.", requires: "uvx", available: true, install_hint: UV_HINT, homepage: home("fetch"), fields: [], default_on: true, template: stdioTemplate("fetch", "uvx", ["mcp-server-fetch"], "ask") },
+  { id: "memory", title: "Memory", description: "A knowledge graph models can save facts to and recall across threads. Kept in the app's data folder.", requires: "npx", available: true, install_hint: NODE_HINT, homepage: home("memory"), fields: [], default_on: true, template: stdioTemplate("memory", "npx", ["-y", "@modelcontextprotocol/server-memory"], "allow_read_only") },
+  { id: "filesystem", title: "Files", description: "Read, write, search and move files in one folder you choose.", requires: "npx", available: true, install_hint: NODE_HINT, homepage: home("filesystem"), fields: [{ key: "folder", label: "Folder", placeholder: "~/Documents", folder: true, secret: false, help: "Models can read and change files only inside this folder." }], default_on: false, template: stdioTemplate("filesystem", "npx", ["-y", "@modelcontextprotocol/server-filesystem", "{folder}"], "allow_read_only") },
+  { id: "git", title: "Git", description: "Status, diffs, log, branches and commits in one git repository.", requires: "uvx", available: true, install_hint: UV_HINT, homepage: home("git"), fields: [{ key: "repository", label: "Repository", placeholder: "~/code/my-project", folder: true, secret: false, help: "A folder that is a git repository." }], default_on: false, template: stdioTemplate("git", "uvx", ["mcp-server-git", "--repository", "{repository}"], "allow_read_only") },
+  { id: "sequential-thinking", title: "Sequential thinking", description: "A scratchpad tool for working through a problem step by step, revising as it goes.", requires: "npx", available: false, install_hint: NODE_HINT, homepage: home("sequentialthinking"), fields: [], default_on: false, template: stdioTemplate("sequential-thinking", "npx", ["-y", "@modelcontextprotocol/server-sequential-thinking"], "allow_all") },
+  { id: "github", title: "GitHub", description: "Repositories, issues, pull requests and code search, through GitHub's hosted MCP server.", available: true, homepage: "https://github.com/github/github-mcp-server", fields: [{ key: "token", label: "Personal access token", placeholder: "github_pat_…", folder: false, secret: true, help: "A personal access token from github.com/settings/personal-access-tokens. Stored in plain text in Settings, like API keys." }], default_on: false, template: { name: "github", enabled: true, transport: "http", url: "https://api.githubcopilot.com/mcp/", headers: { Authorization: "Bearer {token}" }, approval: "allow_read_only" } },
+];
+const notes: string[] = ["Book the dentist", "Renew passport before March"];
+
+function mcpStatusOf(s: McpServerConfig): McpServerStatus {
+  if (!s.enabled) return { name: s.name, state: "disabled", tools: [] };
+  const tools = mcpTools[s.name];
+  if (!tools)
+    return mcpConnected.has(s.name)
+      ? { name: s.name, state: "failed", error: `could not start \`${s.transport === "stdio" ? s.command : s.url}\` (browser mock: only "notes" and "weather" exist)`, tools: [] }
+      : { name: s.name, state: "idle", tools: [] };
+  if (!mcpConnected.has(s.name)) return { name: s.name, state: "idle", tools: [] };
+  return {
+    name: s.name,
+    state: "connected",
+    server_info: { name: `${s.name}-mcp`, version: "1.2.0" },
+    protocol_version: s.name === "weather" ? "2026-07-28" : "2025-11-25",
+    tools,
+  };
+}
+
+const BUILTIN_DESCRIPTIONS: Record<string, string> = {
+  list_threads: "The status board: every primary thread with its status and latest reply.",
+  read_thread: "Read the recent messages of another primary thread or of a sub-thread.",
+  send_to_primary: "Send a message to another primary thread.",
+  spawn_subthread: "Start a sub-thread to work on a task in parallel.",
+  ask_primary: "Ask your primary thread for something you can't do from here.",
+  post_to_log: "Add an entry to the log your thread family shares.",
+  read_log: "Read your thread family's shared log.",
+  set_status: "Set the one-line status other threads see for this thread.",
+  load_skill: "Load a skill: a saved set of instructions for a kind of task.",
+  save_skill: "Create or replace a skill, which the user can then run by typing /name.",
+};
+
+function toolSetFor(thread: Thread): ToolSet {
+  const builtin = [
+    ...(settings.thread_tools
+      ? thread.parent_id
+        ? ["ask_primary", "post_to_log", "read_log", "set_status"]
+        : ["list_threads", "read_thread", "send_to_primary", "spawn_subthread", "post_to_log", "read_log", "set_status"]
+      : []),
+    "load_skill",
+    "save_skill",
+  ].map((name) => ({ name, description: BUILTIN_DESCRIPTIONS[name] ?? name, input_schema: { type: "object" } }));
+  const set: ToolSet = { tools: builtin, mcp: [] };
+  for (const s of settings.mcp_servers ?? []) {
+    if (!s.enabled || !mcpTools[s.name]) continue;
+    mcpConnected.add(s.name);
+    for (const t of mcpTools[s.name]) {
+      const name = `mcp__${s.name}__${t.name}`;
+      set.tools.push({ name, description: `[MCP server "${s.name}"] ${t.description}`, input_schema: { type: "object" } });
+      set.mcp!.push({ name, server: s.name, tool: t.name, read_only: t.read_only });
+    }
+  }
+  return set;
+}
+
+const approvalWaiters = new Map<string, { request: ApprovalRequest; resolve: (d: ApprovalDecision) => void }>();
+
+/** What a mock MCP tool returns. */
+function runMcpTool(server: string, tool: string, input: Record<string, unknown>): { content: string; is_error?: boolean } {
+  if (server === "notes" && tool === "save_note") {
+    notes.push(String(input.text ?? ""));
+    return { content: `Saved note ${notes.length}.` };
+  }
+  if (server === "notes" && tool === "list_notes") return { content: notes.map((n, i) => `${i + 1}. ${n}`).join("\n") };
+  if (server === "weather" && tool === "get_forecast")
+    return {
+      content: `${input.city}: Thursday 4°C, light rain. Friday 6°C, cloudy. Saturday 9°C, sunny spells.`,
+    };
+  return { content: `${tool} failed: not available in the browser mock`, is_error: true };
+}
+
+/**
+ * Like toolRound, for MCP tools: each call waits for the user's approval when
+ * the server's settings say so, then runs.
+ */
+function mcpRound(thread: Thread, chain: string, byUser: boolean, calls: Call[], thinking: string, closing: (results: string[]) => string) {
+  const parts: Part[] = calls.map((c) => ({ type: "tool_call", id: `toolu_${uid().slice(0, 8)}`, ...c }));
+  streamReply(thread, thinking, "", parts, async (msg, stopped) => {
+    if (stopped) return endTurn(thread, msg, chain, byUser);
+    const results: Part[] = [];
+    let cancelled = false;
+    running.set(thread.id, () => {
+      cancelled = true;
+      for (const w of approvalWaiters.values()) if (w.request.thread_id === thread.id) w.resolve("deny");
+    });
+    for (const p of parts) {
+      const call = p as Extract<Part, { type: "tool_call" }>;
+      const [, server, tool] = /^mcp__(.+?)__(.+)$/.exec(call.name)!;
+      const cfg = settings.mcp_servers?.find((s) => s.name === server);
+      const info = mcpTools[server]?.find((t) => t.name === tool);
+      const ask =
+        !cfg?.always_allow?.includes(tool) &&
+        (cfg?.approval === "ask" || (cfg?.approval === "allow_read_only" && !info?.read_only));
+      let decision: ApprovalDecision = "allow_once";
+      if (ask && !cancelled) {
+        const request: ApprovalRequest = {
+          thread_id: thread.id,
+          call_id: call.id,
+          tool: call.name,
+          server,
+          server_tool: tool,
+          input: call.input,
+          read_only: !!info?.read_only,
+        };
+        decision = await new Promise<ApprovalDecision>((resolve) => {
+          approvalWaiters.set(call.id, { request, resolve });
+          emit({ type: "approval_requested", request });
+        });
+        approvalWaiters.delete(call.id);
+        emit({ type: "approval_resolved", thread_id: thread.id, call_id: call.id, decision });
+      }
+      if (cancelled || decision === "deny") {
+        results.push({
+          type: "tool_result",
+          tool_call_id: call.id,
+          name: call.name,
+          content: cancelled ? "Stopped: the user stopped this turn." : "The user declined to run this tool.",
+          is_error: true,
+        });
+        continue;
+      }
+      emit({ type: "tool_started", thread_id: thread.id, call_id: call.id, name: call.name });
+      await new Promise((r) => setTimeout(r, 400));
+      const out = runMcpTool(server, tool, call.input);
+      results.push({ type: "tool_result", tool_call_id: call.id, name: call.name, content: out.content, is_error: out.is_error });
+    }
+    thread.messages.push(msg);
+    emit({ type: "message_added", thread_id: thread.id, message: msg });
+    const resultMsg: Message = { id: uid(), role: "user", parts: results, created_at: now() };
+    thread.messages.push(resultMsg);
+    emit({ type: "message_added", thread_id: thread.id, message: resultMsg });
+    if (cancelled) return endTurn(thread, { ...msg, id: uid(), parts: [], error: "Stopped." }, chain, byUser);
+    streamReply(thread, "", closing(results.map((r) => (r.type === "tool_result" ? r.content : ""))), [], (final) =>
+      endTurn(thread, final, chain, byUser),
+    );
+  });
+}
 
 /** Front matter `description:` and the body of a SKILL.md. */
 function parseSkillMd(name: string, md: string, builtin: boolean): Skill {
@@ -569,6 +790,35 @@ function mockTurn(thread: Thread, chain: string, byUser: boolean) {
         (input ? `\n\nYour input: ${input}` : ""),
     );
   }
+  const hasTool = (name: string) => thread.tool_set?.tools.some((t) => t.name === name);
+  if (/\bnote\b|remember/i.test(text) && hasTool("mcp__notes__save_note")) {
+    const note = text.replace(/^.*?(remember( to)?|note( that)?)\s*/i, "").replace(/[.!]+$/, "") || text;
+    return mcpRound(
+      thread,
+      chain,
+      byUser,
+      [
+        { name: "mcp__notes__save_note", input: { text: note } },
+        { name: "mcp__notes__list_notes", input: {} },
+      ],
+      "The user wants this remembered. I'll save it with the notes server, then check the list.",
+      (r) =>
+        r[0].startsWith("Saved")
+          ? `Saved. Your notes now:\n\n${r[1]}`
+          : `I didn't save it, since you declined. Your notes are unchanged:\n\n${r[1]}`,
+    );
+  }
+  const city = /weather in ([A-Z][a-zA-Z]+(?: [A-Z][a-zA-Z]+)*)/.exec(text)?.[1]?.trim();
+  if (city && hasTool("mcp__weather__get_forecast")) {
+    return mcpRound(
+      thread,
+      chain,
+      byUser,
+      [{ name: "mcp__weather__get_forecast", input: { city, days: 3 } }],
+      `I'll get the forecast for ${city} from the weather server.`,
+      (r) => (r[0].includes("°C") ? `Here's the next few days in **${city}**:\n\n${r[0]}` : `I couldn't get the forecast: ${r[0]}`),
+    );
+  }
   const target = settings.thread_tools && !thread.parent_id ? mentionedPrimary(thread, text) : undefined;
   if (target) {
     return toolRound(
@@ -692,10 +942,58 @@ export const mockBackend = {
           created_at: now(),
           skill: skill && { name: skill.name, instructions: skill.instructions },
         });
+        if (!t.tool_set) t.tool_set = toolSetFor(t);
         const snapshot = touch(t);
         running.set(t.id, () => {});
         setTimeout(() => mockTurn(t, uid(), true), 50);
         return r(snapshot);
+      }
+      case "mcp_status":
+        if (args.connect) for (const s of settings.mcp_servers ?? []) if (s.enabled) mcpConnected.add(s.name);
+        await new Promise((res) => setTimeout(res, args.connect ? 600 : 0));
+        return r((settings.mcp_servers ?? []).map(mcpStatusOf));
+      case "reconnect_mcp":
+        mcpConnected.add(args.name);
+        return r((settings.mcp_servers ?? []).map(mcpStatusOf));
+      case "test_mcp_server": {
+        await new Promise((res) => setTimeout(res, 500));
+        const c = args.config as McpServerConfig;
+        const seen = mcpTools[c.name];
+        if (!seen)
+          return r({
+            name: c.name,
+            state: "failed",
+            error: `could not start \`${c.transport === "stdio" ? c.command : c.url}\`: No such file or directory. Use the full path to the program if it isn't found.\n\n(browser mock: only "notes" and "weather" connect)`,
+            tools: [],
+          });
+        mcpConnected.add(c.name);
+        return r(mcpStatusOf({ ...c, enabled: true }));
+      }
+      case "list_integrations":
+        return r(integrations);
+      case "integration_config": {
+        const i = integrations.find((x) => x.id === args.id);
+        if (!i) throw `MCP: there is no integration named ${args.id}`;
+        const vals = args.values as Record<string, string>;
+        for (const f of i.fields) if (!vals[f.key]?.trim()) throw `MCP: ${i.title} needs a value for ${f.label}`;
+        const sub = (x: string) => x.replace(/\{(\w+)\}/g, (_, k) => vals[k]?.trim() ?? "");
+        const t = structuredClone(i.template);
+        if (t.transport === "stdio") t.args = t.args?.map(sub);
+        else t.headers = Object.fromEntries(Object.entries(t.headers ?? {}).map(([k, v]) => [k, sub(v)]));
+        return r(t);
+      }
+      case "pending_approvals":
+        return r([...approvalWaiters.values()].map((w) => w.request));
+      case "resolve_approval": {
+        const w = approvalWaiters.get(args.callId);
+        if (!w) throw "MCP: that tool call is no longer waiting";
+        if (args.decision === "always_allow") {
+          const s = settings.mcp_servers?.find((x) => x.name === w.request.server);
+          if (s && !s.always_allow?.includes(w.request.server_tool))
+            s.always_allow = [...(s.always_allow ?? []), w.request.server_tool];
+        }
+        w.resolve(args.decision);
+        return r(undefined);
       }
       case "list_skills":
         return r(skillList().map(({ instructions: _, ...info }) => info));
@@ -708,7 +1006,7 @@ export const mockBackend = {
         return r(undefined);
       }
       case "skills_dir":
-        return r("~/Library/Application Support/dev.simpleharness.app/skills");
+        return r("~/Library/Application Support/dev.learningharness.app/skills");
       case "inspect_request": {
         const t = get(args.threadId);
         const idx = t.messages.findIndex((m) => m.id === args.messageId);
