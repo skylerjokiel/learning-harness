@@ -13,6 +13,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use chrono::Utc;
 use futures::StreamExt;
@@ -28,6 +29,7 @@ use crate::skills::{self, Skill, SkillInfo, SkillStore, SkillUse};
 use crate::store::ThreadStore;
 use crate::thread::{title_from, Message, Part, Role, Thread, ThreadSummary, DEFAULT_TITLE};
 use crate::tools::{skill_tool_specs, tool_specs, CallContext};
+use crate::trace::{RequestShape, RequestTrace, Stopwatch, ToolRun};
 use crate::{Error, Result};
 
 /// Progress of an assistant turn, for the UI.
@@ -417,10 +419,13 @@ impl Harness {
         token: CancellationToken,
         emit: Emit,
     ) -> Message {
+        let turn_id = Uuid::new_v4().to_string();
         let mut round = 0;
         loop {
             round += 1;
-            let mut message = self.model_call(thread_id, &token, &emit).await;
+            let mut message = self
+                .model_call(thread_id, &turn_id, round as u32, &token, &emit)
+                .await;
 
             // Tool calls in a usable reply. Results are always saved with the
             // reply, even when the tools are not run, because the API rejects
@@ -454,19 +459,23 @@ impl Harness {
             };
 
             let mut results = Vec::new();
+            let mut runs = Vec::new();
             match &not_run {
                 Some(reason) => {
                     for (id, name, _) in &calls {
-                        results.push(Part::ToolResult {
+                        let part = Part::ToolResult {
                             tool_call_id: id.clone(),
                             name: name.clone(),
                             content: reason.clone(),
                             is_error: true,
-                        });
+                        };
+                        runs.extend(ToolRun::of(&part, 0, true));
+                        results.push(part);
                     }
                 }
                 None => {
                     for (id, name, input) in &calls {
+                        let started = Instant::now();
                         // Reload each time: a tool may have changed the thread.
                         let part = match self.store.load(thread_id) {
                             Ok(thread) => {
@@ -484,9 +493,14 @@ impl Harness {
                                 is_error: true,
                             },
                         };
+                        let ms = started.elapsed().as_millis() as u64;
+                        runs.extend(ToolRun::of(&part, ms, false));
                         results.push(part);
                     }
                 }
+            }
+            if let Some(trace) = message.trace.as_mut() {
+                trace.tool_runs = runs;
             }
             let results = Message::tool_results(results);
 
@@ -525,6 +539,8 @@ impl Harness {
     async fn model_call(
         self: &Arc<Self>,
         thread_id: &str,
+        turn_id: &str,
+        round: u32,
         token: &CancellationToken,
         emit: &Emit,
     ) -> Message {
@@ -548,8 +564,12 @@ impl Harness {
 
         let mut thread = thread;
         let mut partial = Partial::default();
+        let mut watch = Stopwatch::start();
+        let mut shape = RequestShape::default();
+        let mut attempts = 1;
+        let mut notices = Vec::new();
         let mut outcome = tokio::select! {
-            r = self.generate(&thread, thread_id, &message_id, emit, &mut partial) => r,
+            r = self.generate(&thread, thread_id, &message_id, emit, &mut partial, &mut watch, &mut shape, &mut notices) => r,
             _ = token.cancelled() => Err(Error::Cancelled),
         };
         // The API refused earlier reasoning because something before it
@@ -563,16 +583,19 @@ impl Harness {
                 .await
             {
                 thread = t;
+                let notice = "Earlier reasoning in this thread no longer matches what came \
+                              before it, so it was left out of this request.";
+                notices.push(notice.to_string());
                 emit(ChatEvent::Notice {
                     thread_id: thread_id.to_string(),
                     message_id: message_id.clone(),
-                    message: "Earlier reasoning in this thread no longer matches what came \
-                              before it, so it was left out of this request."
-                        .into(),
+                    message: notice.into(),
                 });
                 partial = Partial::default();
+                watch.restart_stream();
+                attempts += 1;
                 outcome = tokio::select! {
-                    r = self.generate(&thread, thread_id, &message_id, emit, &mut partial) => r,
+                    r = self.generate(&thread, thread_id, &message_id, emit, &mut partial, &mut watch, &mut shape, &mut notices) => r,
                     _ = token.cancelled() => Err(Error::Cancelled),
                 };
             }
@@ -592,6 +615,20 @@ impl Harness {
             from_thread: None,
             skill: None,
             skills_list: None,
+            trace: Some(RequestTrace {
+                turn_id: turn_id.to_string(),
+                round,
+                requested_model: thread.model.clone(),
+                started_at: watch.started_at,
+                first_token_ms: watch.first_token_ms,
+                first_text_ms: watch.first_text_ms,
+                duration_ms: watch.elapsed_ms(),
+                attempts,
+                request: shape,
+                stream: watch.stream,
+                notices,
+                tool_runs: Vec::new(),
+            }),
         };
         match outcome {
             Ok(c) => {
@@ -649,6 +686,7 @@ impl Harness {
         message
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn generate(
         &self,
         thread: &Thread,
@@ -656,27 +694,21 @@ impl Harness {
         message_id: &str,
         emit: &Emit,
         partial: &mut Partial,
+        watch: &mut Stopwatch,
+        shape: &mut RequestShape,
+        notices: &mut Vec<String>,
     ) -> Result<Completion> {
         let provider = self.registry.get(&thread.provider)?;
         let settings = self.settings.read().await.provider(&thread.provider);
-        let mut tools = if self.settings.read().await.thread_tools {
-            tool_specs(thread.is_primary())
-        } else {
-            Vec::new()
-        };
-        tools.extend(skill_tool_specs());
-        let request = ChatRequest {
-            model: thread.model.clone(),
-            system: thread.system_prompt.clone(),
-            messages: thread.history().map(skills::for_model).collect(),
-            tools,
-            drop_mismatched_thinking: thread.drop_mismatched_thinking,
-        };
+        let request = self.build_request(thread, thread.messages.len()).await;
+        let preview = provider.request_preview(&settings, &request);
+        *shape = RequestShape::of(&request, preview.as_ref().map(|p| &p["body"]));
         let mut stream = provider.stream(&settings, request).await?;
         let (tid, mid) = (thread_id.to_string(), message_id.to_string());
         while let Some(event) = stream.next().await {
             match event? {
                 StreamEvent::TextDelta { text } => {
+                    watch.text(&text);
                     partial.text.push_str(&text);
                     emit(ChatEvent::TextDelta {
                         thread_id: tid.clone(),
@@ -685,6 +717,7 @@ impl Harness {
                     });
                 }
                 StreamEvent::ThinkingDelta { text } => {
+                    watch.thinking(&text);
                     partial.thinking.push_str(&text);
                     emit(ChatEvent::ThinkingDelta {
                         thread_id: tid.clone(),
@@ -693,6 +726,7 @@ impl Harness {
                     });
                 }
                 StreamEvent::Notice { message } => {
+                    notices.push(message.clone());
                     emit(ChatEvent::Notice {
                         thread_id: tid.clone(),
                         message_id: mid.clone(),
@@ -705,6 +739,98 @@ impl Harness {
         Err(Error::Stream(
             "stream ended without a completed reply".into(),
         ))
+    }
+
+    /// The request a model call sends: the thread's history before message
+    /// `upto` (an index into `thread.messages`), with its system prompt and
+    /// the tools threads are offered.
+    async fn build_request(&self, thread: &Thread, upto: usize) -> ChatRequest {
+        let mut tools = if self.settings.read().await.thread_tools {
+            tool_specs(thread.is_primary())
+        } else {
+            Vec::new()
+        };
+        tools.extend(skill_tool_specs());
+        ChatRequest {
+            model: thread.model.clone(),
+            system: thread.system_prompt.clone(),
+            messages: thread.messages[..upto]
+                .iter()
+                .filter(|m| m.error.is_none())
+                .map(skills::for_model)
+                .collect(),
+            tools,
+            drop_mismatched_thinking: thread.drop_mismatched_thinking,
+        }
+    }
+
+    // ----- inspector ------------------------------------------------------------
+
+    /// The HTTP request that produced assistant message `message_id`, rebuilt
+    /// from the thread: the history before the message, with the model and
+    /// settings the call used. The system prompt and tools are the thread's
+    /// current ones; `notes` says when those differ from what the call sent.
+    pub async fn inspect_request(
+        &self,
+        thread_id: &str,
+        message_id: &str,
+    ) -> Result<serde_json::Value> {
+        let thread = self.store.load(thread_id)?;
+        let idx = thread
+            .messages
+            .iter()
+            .position(|m| m.id == message_id)
+            .ok_or_else(|| Error::Stream(format!("no message {message_id} in this thread")))?;
+        let message = &thread.messages[idx];
+        let mut request = self.build_request(&thread, idx).await;
+        let mut notes = Vec::new();
+        if let Some(trace) = &message.trace {
+            request.model = trace.requested_model.clone();
+            request.drop_mismatched_thinking = trace.request.drop_mismatched_thinking;
+            let names: Vec<&str> = request.tools.iter().map(|t| t.name.as_str()).collect();
+            if names
+                != trace
+                    .request
+                    .tools
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+            {
+                request
+                    .tools
+                    .retain(|t| trace.request.tools.contains(&t.name));
+                notes.push("The tools offered have changed since; this shows today's descriptions of the tools that were offered.".to_string());
+            }
+            let chars = request.system.as_deref().map_or(0, |s| s.chars().count());
+            if chars != trace.request.system_chars {
+                notes.push(format!(
+                    "The system prompt has changed since: the call sent {} characters, this shows today's {}.",
+                    trace.request.system_chars, chars
+                ));
+            }
+            if request.messages.len() != trace.request.messages {
+                notes.push(format!(
+                    "The call sent {} messages; this rebuild has {} (the thread changed after it).",
+                    trace.request.messages,
+                    request.messages.len()
+                ));
+            }
+        } else {
+            notes.push(
+                "This reply was saved before the harness recorded requests, so the model, \
+                 system prompt and tools shown are the thread's current ones."
+                    .to_string(),
+            );
+            if let Some(model) = &message.model {
+                request.model = model.clone();
+            }
+        }
+        let provider = self.registry.get(&thread.provider)?;
+        let settings = self.settings.read().await.provider(&thread.provider);
+        let preview = provider
+            .request_preview(&settings, &request)
+            .ok_or_else(|| Error::Stream(format!("{} can't show its requests", thread.provider)))?;
+        Ok(serde_json::json!({ "notes": notes, "request": preview }))
     }
 }
 

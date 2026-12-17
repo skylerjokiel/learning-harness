@@ -4,7 +4,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { ChatEvent, LogEntry, ProviderStatus, Settings, Skill, SkillInfo, Thread, ThreadSummary } from "./types";
+import type { ChatEvent, InspectedRequest, LogEntry, ProviderStatus, Settings, Skill, SkillInfo, Thread, ThreadSummary } from "./types";
 import { mockBackend } from "./mockBackend";
 
 const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -36,6 +36,8 @@ export const api = {
     call<Thread>("set_system_prompt", { id, prompt }),
   sendMessage: (threadId: string, text: string) =>
     call<Thread>("send_message", { threadId, text }),
+  inspectRequest: (threadId: string, messageId: string) =>
+    call<InspectedRequest>("inspect_request", { threadId, messageId }),
   stopGeneration: (threadId: string) => call<boolean>("stop_generation", { threadId }),
 
   /** Subscribe to streaming events. Returns an unsubscribe function. */
