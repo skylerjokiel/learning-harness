@@ -33,6 +33,33 @@ npm run tauri dev
 
 `npm run tauri build` produces an installable bundle.
 
+### Stay on the latest pushed commit
+
+Fixes for this app are often pushed to a branch from somewhere else (a cloud
+agent, another machine). Instead of `npm run tauri dev`, run:
+
+```bash
+npm run dev:live                          # follow the branch you're on
+npm run dev:live -- --branch claude/foo   # switch to a branch and follow it
+```
+
+It runs `tauri dev` and checks `origin` every 10 seconds (`--interval N`).
+When the branch has new commits it fast-forwards your checkout, and the app
+updates by itself:
+
+| What changed | What happens |
+|---|---|
+| `src/` (UI) | Vite hot-reloads it in the open window, no restart |
+| `src-tauri/`, `crates/` (Rust) | `tauri dev` rebuilds and relaunches the app |
+| `package.json`, `package-lock.json` | `npm install`, then the dev command restarts |
+| root `Cargo.toml`, `Cargo.lock` | the dev command restarts |
+
+It never throws work away. If you have uncommitted changes to tracked files,
+or the branch was force-pushed or has local commits, it prints what's wrong
+(and shows a macOS notification) and leaves the checkout alone until you sort
+it out. `--cmd "npm run dev"` follows the branch with the browser-only UI
+instead of the desktop app.
+
 `npm run dev` alone opens the UI in a plain browser against an in-memory
 mock of the Rust core (no model is called). It's handy for UI work.
 
