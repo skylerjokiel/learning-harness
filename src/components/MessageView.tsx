@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { memo, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { RoleBadge } from "./RoleBadge";
@@ -209,9 +209,73 @@ function InboundText({ text, collapsible }: { text: string; collapsible: boolean
   );
 }
 
+/**
+ * A sub-thread's reply or question, shown in its orchestrator's chat as one
+ * line: who, and the start of what they said. Click to read it all.
+ */
+function CompactInbound({
+  label,
+  role,
+  link,
+  kind,
+  text,
+}: {
+  label: string;
+  role?: string;
+  link: ReactNode;
+  kind: string;
+  text: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const preview = text.replace(/\s+/g, " ").trim();
+  return (
+    <div className={`msg inbound compact ${kind} ${open ? "open" : ""}`}>
+      <div
+        className="compact-row"
+        role="button"
+        tabIndex={0}
+        aria-expanded={open}
+        title={open ? "Hide" : "Show the whole reply"}
+        onClick={() => setOpen((o) => !o)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            setOpen((o) => !o);
+          }
+        }}
+      >
+        <span className="chev" aria-hidden>
+          ▸
+        </span>
+        <span className="compact-who" onClick={(e) => e.stopPropagation()}>
+          {label} <RoleBadge role={role} />
+          {link}
+        </span>
+        {!open && <span className="compact-preview">{preview}</span>}
+      </div>
+      {open && (
+        <div className="compact-full">
+          <Markdown text={text} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function MessageView({ message, results, titles, roles, onOpenThread, onInspect, inspected }: MessageProps) {
   if (isToolResults(message)) return null;
   const from = message.from_thread;
+  if (from && (from.kind === "subthread_result" || from.kind === "ask")) {
+    return (
+      <CompactInbound
+        label={INBOUND_LABELS[from.kind]}
+        role={roles?.get(from.id)}
+        link={<ThreadLink id={from.id} title={titles.get(from.id) ?? from.title} onOpen={onOpenThread} />}
+        kind={from.kind}
+        text={message.parts.map((p) => (p.type === "text" ? p.text : "")).join("")}
+      />
+    );
+  }
   if (from) {
     return (
       <div className={`msg inbound ${from.kind}`}>
