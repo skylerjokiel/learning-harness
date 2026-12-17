@@ -496,3 +496,13 @@ button.small { padding: 3px 8px; font-size: 12px; }
 .talk-text.collapsed {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden;
 }
+
+/* Sidebar: an orchestrator's sub-threads, collapsed by default */
+.sub-toggle {
+  display: inline-flex; align-items: center; gap: 5px; margin-top: 4px; padding: 1px 8px 1px 4px;
+  font-size: 11px; color: var(--muted); background: transparent; border: 1px solid var(--border); border-radius: 999px;
+}
+.sub-toggle:hover { color: var(--text); background: var(--bg); }
+.sub-toggle .chev { display: inline-block; transition: transform 0.12s; font-size: 10px; }
+.sub-toggle.open .chev { transform: rotate(90deg); }
+.sub-toggle .dot { margin: 0; }

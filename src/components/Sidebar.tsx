@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ThreadSummary } from "../types";
 import { RoleBadge } from "./RoleBadge";
 
@@ -16,6 +16,45 @@ interface Props {
   onSettings: () => void;
 }
 
+const EXPANDED_KEY = "sidebar.expanded";
+
+/** "▸ 2 sub-threads": shows or hides an orchestrator's sub-threads. */
+function SubToggle({
+  open,
+  subs,
+  busy,
+  waiting,
+  onToggle,
+}: {
+  open: boolean;
+  subs: ThreadSummary[];
+  busy: Set<string>;
+  waiting: Set<string>;
+  onToggle: () => void;
+}) {
+  const n = subs.length;
+  const working = subs.filter((s) => busy.has(s.id)).length;
+  const asking = subs.some((s) => waiting.has(s.id));
+  return (
+    <button
+      className={`sub-toggle ${open ? "open" : ""}`}
+      aria-expanded={open}
+      title={open ? "Hide sub-threads" : "Show sub-threads"}
+      onClick={(e) => {
+        e.stopPropagation();
+        onToggle();
+      }}
+    >
+      <span className="chev" aria-hidden>
+        ▸
+      </span>
+      {n} sub-thread{n > 1 ? "s" : ""}
+      {!open && asking && <span className="dot waiting" title="A sub-thread is waiting for you" />}
+      {!open && !asking && working > 0 && <span className="dot" title={`${working} working`} />}
+    </button>
+  );
+}
+
 function ago(iso: string): string {
   const s = (Date.now() - new Date(iso).getTime()) / 1000;
   if (s < 60) return "just now";
@@ -28,14 +67,42 @@ export function Sidebar(p: Props) {
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
 
-  // Primaries in order, each followed by its sub-threads.
-  const subCount = new Map<string, number>();
-  for (const t of p.threads) if (t.parent_id) subCount.set(t.parent_id, (subCount.get(t.parent_id) ?? 0) + 1);
+  // Orchestrators whose sub-threads are shown. Collapsed by default;
+  // remembered across launches.
+  const [expanded, setExpanded] = useState<Set<string>>(() => {
+    try {
+      return new Set(JSON.parse(localStorage.getItem(EXPANDED_KEY) ?? "[]"));
+    } catch {
+      return new Set();
+    }
+  });
+  const toggle = (id: string) =>
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      localStorage.setItem(EXPANDED_KEY, JSON.stringify([...next]));
+      return next;
+    });
+
+  // Opening a sub-thread (from a link, say) expands its orchestrator.
+  const activeParent = p.threads.find((t) => t.id === p.activeId)?.parent_id;
+  useEffect(() => {
+    if (activeParent && !expanded.has(activeParent)) toggle(activeParent);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeParent]);
+
+  // Orchestrators in order, each followed by its sub-threads when expanded.
+  const subsOf = new Map<string, ThreadSummary[]>();
+  for (const t of p.threads)
+    if (t.parent_id) subsOf.set(t.parent_id, [...(subsOf.get(t.parent_id) ?? []), t]);
+  for (const list of subsOf.values()) list.sort((a, b) => (a.sub_number ?? 0) - (b.sub_number ?? 0));
+  const subCount = new Map([...subsOf].map(([id, list]) => [id, list.length]));
   const ordered = p.threads
     .filter((t) => !t.parent_id)
     .flatMap((t) => [
       { t, sub: false },
-      ...p.threads.filter((s) => s.parent_id === t.id).map((s) => ({ t: s, sub: true })),
+      ...(expanded.has(t.id) ? (subsOf.get(t.id) ?? []) : []).map((s) => ({ t: s, sub: true })),
     ]);
 
   const commit = (id: string) => {
@@ -96,10 +163,18 @@ export function Sidebar(p: Props) {
                   ) : (
                     <span>
                       {ago(t.updated_at)} · {t.message_count} msg
-                      {!sub && subCount.get(t.id) ? ` · ${subCount.get(t.id)} sub` : ""}
                     </span>
                   )}
                 </div>
+                {!sub && subCount.get(t.id) ? (
+                  <SubToggle
+                    open={expanded.has(t.id)}
+                    subs={subsOf.get(t.id)!}
+                    busy={p.busy}
+                    waiting={p.waiting}
+                    onToggle={() => toggle(t.id)}
+                  />
+                ) : null}
                 <div className="thread-actions">
                   <button
                     className="icon"
