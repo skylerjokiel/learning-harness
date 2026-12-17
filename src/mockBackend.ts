@@ -591,7 +591,7 @@ function mockTurn(thread: Thread, chain: string, byUser: boolean) {
         { name: "spawn_subthread", input: { title: "Research: risks", task: `List the risks of: ${text}` } },
       ],
       "This splits into two independent questions. I'll start a sub-thread for each.",
-      "I started two sub-threads. Their results will arrive here, and you can follow along in the **Log**.",
+      "I started two sub-threads. Their results will arrive here, and you can follow what they say to each other under **Inspect → Between threads**.",
     );
   }
   done(

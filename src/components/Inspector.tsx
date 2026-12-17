@@ -10,6 +10,8 @@ import { api } from "../api";
 import {
   isToolResults,
   type InspectedRequest,
+  type LogEntry,
+  type ThreadSummary,
   type Message,
   type ModelInfo,
   type Part,
@@ -17,8 +19,9 @@ import {
   type Thread,
 } from "../types";
 import type { LiveReply } from "./ChatView";
+import { ThreadTalk } from "./ThreadTalk";
 
-export type InspectorTab = "thread" | "request";
+export type InspectorTab = "thread" | "request" | "threads";
 
 interface Props {
   thread: Thread;
@@ -30,6 +33,11 @@ interface Props {
   focusId: string | null;
   onFocus: (id: string) => void;
   onClose: () => void;
+  /** Every thread, for the family in the "Between threads" tab. */
+  threads: ThreadSummary[];
+  /** The shared log of this thread's family. */
+  log: LogEntry[];
+  onOpenThread: (id: string) => void;
 }
 
 // ----- derived data ------------------------------------------------------------
@@ -788,7 +796,19 @@ function RequestTab({ thread, providers, calls, call, onPick }: { thread: Thread
 
 // ----- panel -------------------------------------------------------------------
 
-export function Inspector({ thread, providers, live, tab, onTab, focusId, onFocus, onClose }: Props) {
+export function Inspector({
+  thread,
+  providers,
+  live,
+  tab,
+  onTab,
+  focusId,
+  onFocus,
+  onClose,
+  threads,
+  log,
+  onOpenThread,
+}: Props) {
   const { calls, turns } = useMemo(() => analyse(thread), [thread]);
   const call = calls.find((c) => c.message.id === focusId) ?? calls[calls.length - 1];
   const pick = (id: string) => {
@@ -805,13 +825,24 @@ export function Inspector({ thread, providers, live, tab, onTab, focusId, onFocu
           <button role="tab" aria-selected={tab === "request"} className={tab === "request" ? "on" : ""} onClick={() => onTab("request")}>
             Request{call ? ` #${call.n}` : ""}
           </button>
+          <button
+            role="tab"
+            aria-selected={tab === "threads"}
+            className={tab === "threads" ? "on" : ""}
+            onClick={() => onTab("threads")}
+            title="What this thread's orchestrator and sub-threads say to each other"
+          >
+            Between threads{log.length ? ` (${log.length})` : ""}
+          </button>
         </div>
         <button className="icon" onClick={onClose} title="Close the inspector" aria-label="Close the inspector">
           ✕
         </button>
       </div>
       <div className="insp-body">
-        {tab === "thread" ? (
+        {tab === "threads" ? (
+          <ThreadTalk thread={thread} threads={threads} log={log} onOpenThread={onOpenThread} />
+        ) : tab === "thread" ? (
           <ThreadTab thread={thread} providers={providers} live={live} calls={calls} turns={turns} focusId={call?.message.id} onPick={pick} />
         ) : (
           <RequestTab thread={thread} providers={providers} calls={calls} call={call} onPick={onFocus} />

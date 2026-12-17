@@ -155,14 +155,6 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .thread-status { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-style: italic; }
 .chat-title { min-width: 0; }
 .chat-sub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.log-panel {
-  max-height: 32%; overflow-y: auto; padding: 8px 20px; border-bottom: 1px solid var(--border);
-  background: var(--panel); font-size: 12.5px; display: flex; flex-direction: column; gap: 4px;
-}
-.log-entry { display: flex; gap: 8px; align-items: baseline; }
-.log-seq, .log-time, .log-kind { color: var(--muted); flex-shrink: 0; }
-.log-entry .thread-link { flex-shrink: 0; }
-.log-text { overflow-wrap: anywhere; }
 .msg.inbound { border-left: 3px solid var(--accent); padding: 6px 12px; background: var(--panel); border-radius: 0 10px 10px 0; }
 .inbound-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .inbound-text.collapsed {
@@ -394,7 +386,28 @@ button.small { padding: 3px 8px; font-size: 12px; }
 .chat-title-row { display: flex; align-items: center; min-width: 0; }
 .chat-title-row h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-title-row .role-badge { font-size: 11px; }
-.log-who { flex-shrink: 0; display: inline-flex; align-items: baseline; }
 .msg-meta .role-badge { margin-left: 2px; }
 .thread-meta { display: flex; align-items: center; min-width: 0; white-space: nowrap; }
 .thread-meta .thread-status { min-width: 0; font-size: 11px; }
+
+/* Inspector: Between threads (the family log) */
+.talk-intro {
+  margin: 0; padding: 10px 12px; border-radius: 8px; font-size: 12.5px; line-height: 1.5;
+  background: var(--panel); border: 1px dashed var(--border); color: var(--muted);
+}
+.talk-intro strong { color: var(--text, inherit); }
+.talk-family { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.talk-family li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.talk-entry {
+  margin-bottom: 8px; padding: 8px 10px; border-radius: 8px; background: var(--panel);
+  border: 1px solid var(--border); border-left: 3px solid var(--muted);
+}
+.talk-entry.mine { border-left-color: var(--accent); }
+.talk-head { display: flex; align-items: baseline; gap: 4px; flex-wrap: wrap; font-size: 12px; }
+.talk-head .thread-link { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.talk-verb { color: var(--muted); }
+.talk-time { margin-left: auto; color: var(--muted); font-size: 11px; }
+.talk-text { margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.talk-text.collapsed {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden;
+}
