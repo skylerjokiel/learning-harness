@@ -32,16 +32,25 @@ import {
   type Thread,
 } from "./types";
 
-/** Same figures as MODELS in crates/harness-core/src/provider/anthropic.rs. */
-function model(id: string, display_name: string, input: number, output: number, cache_read: number): ModelInfo {
+/** Same figures as MODELS in crates/harness-core/src/provider/{anthropic,openai,gemini}.rs. */
+function model(
+  id: string,
+  display_name: string,
+  input: number,
+  output: number,
+  cache_read: number,
+  limits: { context: number; output: number; write: number } = { context: 1_000_000, output: 128_000, write: 1.25 },
+): ModelInfo {
   return {
     id,
     display_name,
-    context_window: 1_000_000,
-    max_output_tokens: 128_000,
-    pricing: { input, output, cache_write: input * 1.25, cache_read },
+    context_window: limits.context,
+    max_output_tokens: limits.output,
+    pricing: { input, output, cache_write: input * limits.write, cache_read },
   };
 }
+const GPT = { context: 1_050_000, output: 128_000, write: 1.25 };
+const GEMINI = { context: 1_048_576, output: 65_536, write: 1 };
 
 const providers: ProviderStatus[] = [
   {
@@ -55,6 +64,33 @@ const providers: ProviderStatus[] = [
       model("claude-fable-5-2", "Claude Fable 5.2", 8, 40, 0.2),
     ],
     api_key_env: "ANTHROPIC_API_KEY",
+    default_base_url: "https://api.anthropic.com",
+    problem: null,
+  },
+  {
+    id: "google",
+    display_name: "Gemini (Google)",
+    default_model: "gemini-4-argon",
+    models: [
+      model("gemini-4-argon", "Gemini 4 Argon", 4, 20, 0.2, GEMINI),
+      model("gemini-3.8-flash", "Gemini 3.8 Flash", 0.75, 3.75, 0.075, GEMINI),
+      model("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", 0.3, 2.5, 0.03, GEMINI),
+    ],
+    api_key_env: "GEMINI_API_KEY",
+    default_base_url: "https://generativelanguage.googleapis.com",
+    problem: null,
+  },
+  {
+    id: "openai",
+    display_name: "GPT (OpenAI)",
+    default_model: "gpt-6.3-astra",
+    models: [
+      model("gpt-6.3-astra", "GPT-6.3 Astra", 8, 40, 0.4, GPT),
+      model("gpt-6.2-sol", "GPT-6.2 Sol", 2, 10, 0.1, GPT),
+      model("gpt-6-luna", "GPT-6 Luna", 0.1, 0.5, 0.01, GPT),
+    ],
+    api_key_env: "OPENAI_API_KEY",
+    default_base_url: "https://api.openai.com",
     problem: null,
   },
 ];
@@ -392,13 +428,92 @@ function requestShape(t: Thread) {
     system_chars: t.system_prompt?.length ?? 0,
     tools,
     body_bytes: JSON.stringify(requestBody(t, history)).length,
-    max_tokens: 64000,
-    thinking: { type: "adaptive", display: "summarized", block_binding: { prefix_mismatch_behavior: "error" } },
+    max_tokens: t.provider === "google" ? 65536 : 64000,
+    thinking: reasoningConfig(t.provider),
   };
 }
 
-/** Roughly the body the core would send (see build_body in anthropic.rs). */
+/** Reasoning settings as each provider spells them (see each provider's build_body). */
+function reasoningConfig(provider: string) {
+  if (provider === "openai") return { effort: "medium", summary: "auto" };
+  if (provider === "google") return { includeThoughts: true };
+  return { type: "adaptive", display: "summarized", block_binding: { prefix_mismatch_behavior: "error" } };
+}
+
+/** Roughly the HTTP request the core would send for `t`. */
+function requestPreview(t: Thread, history: Message[]) {
+  const body = requestBody(t, history);
+  if (t.provider === "openai")
+    return {
+      method: "POST",
+      url: "https://api.openai.com/v1/responses",
+      headers: { authorization: "Bearer (hidden)", "content-type": "application/json" },
+      body,
+    };
+  if (t.provider === "google")
+    return {
+      method: "POST",
+      url: `https://generativelanguage.googleapis.com/v1beta/models/${t.model}:streamGenerateContent?alt=sse`,
+      headers: { "x-goog-api-key": "(hidden)", "content-type": "application/json" },
+      body,
+    };
+  return {
+    method: "POST",
+    url: "https://api.anthropic.com/v1/messages",
+    headers: {
+      "x-api-key": "(hidden)",
+      "anthropic-version": "2026-10-21",
+      "anthropic-beta": "thinking-binding-controls-2026-08-01",
+      "content-type": "application/json",
+    },
+    body,
+  };
+}
+
+/** Roughly the body the core would send (see build_body in openai.rs, gemini.rs and anthropic.rs). */
 function requestBody(t: Thread, history: Message[]) {
+  const tools = toolNames(t);
+  const DESC = "(the browser mock leaves tool descriptions out)";
+  if (t.provider === "openai")
+    return {
+      model: t.model,
+      stream: true,
+      store: false,
+      include: ["reasoning.encrypted_content"],
+      max_output_tokens: 64000,
+      reasoning: reasoningConfig("openai"),
+      ...(t.system_prompt ? { instructions: t.system_prompt } : {}),
+      tools: tools.map((name) => ({ type: "function", name, description: DESC, parameters: { type: "object" }, strict: false })),
+      input: history.flatMap((m) =>
+        m.parts.flatMap((p): object[] =>
+          p.type === "text"
+            ? [{ role: m.role, content: [{ type: m.role === "user" ? "input_text" : "output_text", text: p.text }] }]
+            : p.type === "thinking"
+              ? [{ type: "reasoning", encrypted_content: "(mock)", summary: [{ type: "summary_text", text: p.text }] }]
+              : p.type === "tool_call"
+                ? [{ type: "function_call", call_id: p.id, name: p.name, arguments: JSON.stringify(p.input) }]
+                : [{ type: "function_call_output", call_id: p.tool_call_id, output: p.content }],
+        ),
+      ),
+    };
+  if (t.provider === "google")
+    return {
+      ...(t.system_prompt ? { systemInstruction: { parts: [{ text: t.system_prompt }] } } : {}),
+      tools: [{ functionDeclarations: tools.map((name) => ({ name, description: DESC, parametersJsonSchema: { type: "object" } })) }],
+      generationConfig: { maxOutputTokens: 65536, thinkingConfig: reasoningConfig("google") },
+      contents: history.map((m) => ({
+        role: m.role === "user" ? "user" : "model",
+        parts: m.parts.map((p) =>
+          p.type === "text"
+            ? { text: p.text }
+            : p.type === "thinking"
+              ? { text: p.text, thought: true }
+              : p.type === "tool_call"
+                ? { functionCall: { name: p.name, args: p.input }, thoughtSignature: "(mock)" }
+                : { functionResponse: { name: p.name, response: p.is_error ? { error: p.content } : { result: p.content } } },
+        ),
+      })),
+    };
   return {
     model: t.model,
     max_tokens: 64000,
@@ -459,7 +574,7 @@ function streamReply(
       created_at: now(),
       provider: thread.provider,
       model: thread.model,
-      stop_reason: error ? undefined : extra.length ? "tool_use" : "end_turn",
+      stop_reason: error ? undefined : extra.length ? "tool_use" : { openai: "completed", google: "stop" }[thread.provider] ?? "end_turn",
       usage: error
         ? undefined
         : {
@@ -468,7 +583,7 @@ function streamReply(
           },
       error,
       raw: {
-        provider: "anthropic",
+        provider: thread.provider,
         model: thread.model,
         content: parts.map((p) =>
           p.type === "thinking"
@@ -1054,17 +1169,7 @@ export const mockBackend = {
         const history = t.messages.slice(0, idx).filter((m) => !m.error);
         return r({
           notes: ["Browser mock: an approximation of the request the Rust core builds, with tool descriptions left out."],
-          request: {
-            method: "POST",
-            url: "https://api.anthropic.com/v1/messages",
-            headers: {
-              "x-api-key": "(hidden)",
-              "anthropic-version": "2026-10-21",
-              "anthropic-beta": "thinking-binding-controls-2026-08-01",
-              "content-type": "application/json",
-            },
-            body: requestBody(t, history),
-          },
+          request: requestPreview(t, history),
         });
       }
       case "stop_generation": {

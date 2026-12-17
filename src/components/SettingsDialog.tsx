@@ -24,15 +24,15 @@ interface Props {
 export function SettingsDialog({ settings, providers, skills, onSkillsChanged, onError, onClose, onSave }: Props) {
   const [draft, setDraft] = useState<Settings>(structuredClone(settings));
   const restricted = draft.allowed_models.length > 0;
-  const allModels = providers.flatMap((p) => p.models);
+  const providerOf = (model: string) => providers.find((p) => p.models.some((m) => m.id === model))?.id;
 
   const setAllowed = (allowed: string[]) =>
-    setDraft((d) => ({
-      ...d,
-      allowed_models: allowed,
+    setDraft((d) => {
       // Keep the default pointing at an allowed model.
-      default_model: isAllowed({ ...d, allowed_models: allowed }, d.default_model) ? d.default_model : allowed[0],
-    }));
+      if (isAllowed({ ...d, allowed_models: allowed }, d.default_model)) return { ...d, allowed_models: allowed };
+      const model = allowed[0];
+      return { ...d, allowed_models: allowed, default_model: model, default_provider: providerOf(model) ?? d.default_provider };
+    });
 
   const setProvider = (id: string, field: "api_key" | "base_url", value: string) =>
     setDraft((d) => ({
@@ -120,23 +120,40 @@ export function SettingsDialog({ settings, providers, skills, onSkillsChanged, o
                     Only allow these models (keeps testing cheap)
                   </label>
                   {restricted && (
-                    <div className="checks">
-                      {allModels.map((m) => (
-                        <label key={m.id} className="check">
-                          <input
-                            type="checkbox"
-                            checked={draft.allowed_models.includes(m.id)}
-                            disabled={draft.allowed_models.length === 1 && draft.allowed_models[0] === m.id}
-                            onChange={(e) =>
-                              setAllowed(
-                                e.target.checked
-                                  ? [...draft.allowed_models, m.id]
-                                  : draft.allowed_models.filter((x) => x !== m.id),
-                              )
-                            }
-                          />
-                          {m.display_name}
-                        </label>
+                    <div className="checks-groups">
+                      {providers.map((p) => (
+                        <div key={p.id} className="checks-group">
+                          <div className="checks-group-title">
+                            {p.display_name}
+                            {p.problem && <span className="muted"> · no API key</span>}
+                          </div>
+                          <div className="checks">
+                            {p.models.map((m) => (
+                              <label key={m.id} className="check">
+                                <input
+                                  type="checkbox"
+                                  checked={draft.allowed_models.includes(m.id)}
+                                  disabled={draft.allowed_models.length === 1 && draft.allowed_models[0] === m.id}
+                                  onChange={(e) =>
+                                    setAllowed(
+                                      e.target.checked
+                                        ? [...draft.allowed_models, m.id]
+                                        : draft.allowed_models.filter((x) => x !== m.id),
+                                    )
+                                  }
+                                />
+                                <span className="model-choice">
+                                  {m.display_name}
+                                  {m.pricing && (
+                                    <span className="muted small" title="List price per million input / output tokens">
+                                      {usd(m.pricing.input)} in · {usd(m.pricing.output)} out per 1M
+                                    </span>
+                                  )}
+                                </span>
+                              </label>
+                            ))}
+                          </div>
+                        </div>
                       ))}
                     </div>
                   )}
@@ -221,7 +238,7 @@ export function SettingsDialog({ settings, providers, skills, onSkillsChanged, o
                     <label>
                       Base URL (optional)
                       <input
-                        placeholder="https://api.anthropic.com"
+                        placeholder={p.default_base_url}
                         value={draft.providers[p.id]?.base_url ?? ""}
                         onChange={(e) => setProvider(p.id, "base_url", e.target.value)}
                       />
@@ -249,6 +266,11 @@ export function SettingsDialog({ settings, providers, skills, onSkillsChanged, o
       </div>
     </div>
   );
+}
+
+/** Dollars per million tokens, as "$0.10", "$2.50" or "$4". */
+function usd(n: number) {
+  return `$${Number.isInteger(n) ? n : n.toFixed(2)}`;
 }
 
 type SectionId = "models" | "threads" | "skills" | "integrations" | "keys";

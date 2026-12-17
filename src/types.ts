@@ -296,6 +296,8 @@ export interface ProviderStatus {
   default_model: string;
   models: ModelInfo[];
   api_key_env?: string;
+  /** Endpoint used when the settings don't override it. */
+  default_base_url: string;
   /** null when the provider is ready to use. */
   problem: string | null;
 }
