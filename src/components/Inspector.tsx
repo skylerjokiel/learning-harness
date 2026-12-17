@@ -10,6 +10,8 @@ import { api } from "../api";
 import {
   isToolResults,
   type InspectedRequest,
+  type LogEntry,
+  type ThreadSummary,
   type Message,
   type ModelInfo,
   type Part,
@@ -17,8 +19,9 @@ import {
   type Thread,
 } from "../types";
 import type { LiveReply } from "./ChatView";
+import { ThreadTalk } from "./ThreadTalk";
 
-export type InspectorTab = "thread" | "request";
+export type InspectorTab = "thread" | "request" | "threads";
 
 interface Props {
   thread: Thread;
@@ -30,6 +33,11 @@ interface Props {
   focusId: string | null;
   onFocus: (id: string) => void;
   onClose: () => void;
+  /** Every thread, for the family in the "Between threads" tab. */
+  threads: ThreadSummary[];
+  /** The shared log of this thread's family. */
+  log: LogEntry[];
+  onOpenThread: (id: string) => void;
 }
 
 // ----- derived data ------------------------------------------------------------
@@ -788,7 +796,19 @@ function RequestTab({ thread, providers, calls, call, onPick }: { thread: Thread
 
 // ----- panel -------------------------------------------------------------------
 
-export function Inspector({ thread, providers, live, tab, onTab, focusId, onFocus, onClose }: Props) {
+export function Inspector({
+  thread,
+  providers,
+  live,
+  tab,
+  onTab,
+  focusId,
+  onFocus,
+  onClose,
+  threads,
+  log,
+  onOpenThread,
+}: Props) {
   const { calls, turns } = useMemo(() => analyse(thread), [thread]);
   const call = calls.find((c) => c.message.id === focusId) ?? calls[calls.length - 1];
   const pick = (id: string) => {
@@ -798,20 +818,41 @@ export function Inspector({ thread, providers, live, tab, onTab, focusId, onFocu
   return (
     <aside className="inspector" aria-label="Inspector">
       <div className="insp-head">
-        <div className="insp-tabs" role="tablist">
-          <button role="tab" aria-selected={tab === "thread"} className={tab === "thread" ? "on" : ""} onClick={() => onTab("thread")}>
-            Thread
-          </button>
-          <button role="tab" aria-selected={tab === "request"} className={tab === "request" ? "on" : ""} onClick={() => onTab("request")}>
-            Request{call ? ` #${call.n}` : ""}
+        <div className="insp-title-row">
+          <span className="insp-title">Inspect</span>
+          <button className="icon" onClick={onClose} title="Close the inspector" aria-label="Close the inspector">
+            ✕
           </button>
         </div>
-        <button className="icon" onClick={onClose} title="Close the inspector" aria-label="Close the inspector">
-          ✕
-        </button>
+        <div className="insp-tabs" role="tablist" aria-label="Inspector views">
+          {(
+            [
+              { id: "thread", label: "Thread", hint: "All calls" },
+              { id: "request", label: `Request${call ? ` #${call.n}` : ""}`, hint: "One call" },
+              {
+                id: "threads",
+                label: "Between threads",
+                hint: log.length ? `Agent chat · ${log.length}` : "Agent chat",
+              },
+            ] as { id: InspectorTab; label: string; hint: string }[]
+          ).map((t) => (
+            <button
+              key={t.id}
+              role="tab"
+              aria-selected={tab === t.id}
+              className={tab === t.id ? "on" : ""}
+              onClick={() => onTab(t.id)}
+            >
+              <span className="insp-tab-label">{t.label}</span>
+              <span className="insp-tab-hint">{t.hint}</span>
+            </button>
+          ))}
+        </div>
       </div>
       <div className="insp-body">
-        {tab === "thread" ? (
+        {tab === "threads" ? (
+          <ThreadTalk thread={thread} threads={threads} log={log} onOpenThread={onOpenThread} />
+        ) : tab === "thread" ? (
           <ThreadTab thread={thread} providers={providers} live={live} calls={calls} turns={turns} focusId={call?.message.id} onPick={pick} />
         ) : (
           <RequestTab thread={thread} providers={providers} calls={calls} call={call} onPick={onFocus} />

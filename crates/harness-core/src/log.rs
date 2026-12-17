@@ -36,6 +36,10 @@ pub struct LogEntry {
     pub at: DateTime<Utc>,
     pub thread_id: String,
     pub thread_title: String,
+    /// The writer's role when it wrote: "Orchestrator" or "Sub-thread N".
+    /// Empty in entries written before roles existed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub thread_role: String,
     pub kind: LogKind,
     pub text: String,
 }
@@ -83,6 +87,7 @@ impl LogStore {
         primary_id: &str,
         thread_id: &str,
         thread_title: &str,
+        thread_role: &str,
         kind: LogKind,
         text: &str,
     ) -> Result<LogEntry> {
@@ -92,6 +97,7 @@ impl LogStore {
             at: Utc::now(),
             thread_id: thread_id.to_string(),
             thread_title: thread_title.to_string(),
+            thread_role: thread_role.to_string(),
             kind,
             text: text.to_string(),
         };
@@ -122,10 +128,10 @@ mod tests {
         let logs = LogStore::new(dir.path()).unwrap();
         assert!(logs.read("p1").unwrap().is_empty());
         let a = logs
-            .append("p1", "t1", "One", LogKind::Post, "hello")
+            .append("p1", "t1", "One", "Orchestrator", LogKind::Post, "hello")
             .unwrap();
         let b = logs
-            .append("p1", "t2", "Two", LogKind::Result, "done")
+            .append("p1", "t2", "Two", "Sub-thread 1", LogKind::Result, "done")
             .unwrap();
         assert_eq!((a.seq, b.seq), (1, 2));
         assert_eq!(logs.read("p1").unwrap(), vec![a, b]);

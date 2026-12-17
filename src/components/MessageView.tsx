@@ -1,6 +1,7 @@
 import { memo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { RoleBadge } from "./RoleBadge";
 import { isToolResults, parseCommand, type InboundKind, type Message, type Part } from "../types";
 
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
@@ -38,6 +39,8 @@ interface MessageProps {
   results: Map<string, ToolResult>;
   /** Thread titles by id, to name the threads tools point at. */
   titles: Map<string, string>;
+  /** Thread roles by id ("Orchestrator", "Sub-thread 1"...). */
+  roles?: Map<string, string>;
   onOpenThread: (id: string) => void;
   /** Open the inspector on this (assistant) message. */
   onInspect?: (id: string) => void;
@@ -61,8 +64,8 @@ const TOOL_LABELS: Record<string, string> = {
 const INBOUND_LABELS: Record<InboundKind, string> = {
   message: "Message from",
   task: "Task from",
-  subthread_result: "Result from sub-thread",
-  ask: "Question from sub-thread",
+  subthread_result: "Result from",
+  ask: "Question from",
 };
 
 /** The free-text argument worth showing for each tool. */
@@ -152,14 +155,14 @@ function InboundText({ text, collapsible }: { text: string; collapsible: boolean
   );
 }
 
-export function MessageView({ message, results, titles, onOpenThread, onInspect, inspected }: MessageProps) {
+export function MessageView({ message, results, titles, roles, onOpenThread, onInspect, inspected }: MessageProps) {
   if (isToolResults(message)) return null;
   const from = message.from_thread;
   if (from) {
     return (
       <div className={`msg inbound ${from.kind}`}>
         <div className="msg-meta">
-          {INBOUND_LABELS[from.kind] ?? "From"}{" "}
+          {INBOUND_LABELS[from.kind] ?? "From"} <RoleBadge role={roles?.get(from.id)} />
           <ThreadLink id={from.id} title={titles.get(from.id) ?? from.title} onOpen={onOpenThread} />
         </div>
         <InboundText

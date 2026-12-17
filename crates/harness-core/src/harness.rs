@@ -230,12 +230,13 @@ impl Harness {
         primary_id: &str,
         thread_id: &str,
         thread_title: &str,
+        thread_role: &str,
         kind: LogKind,
         text: &str,
     ) -> Result<LogEntry> {
         let _g = self.write_lock.lock().await;
         self.logs
-            .append(primary_id, thread_id, thread_title, kind, text)
+            .append(primary_id, thread_id, thread_title, thread_role, kind, text)
     }
 
     // ----- wake-up budget -------------------------------------------------------

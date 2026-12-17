@@ -35,7 +35,8 @@ use crate::log::LogKind;
 use crate::provider::ToolSpec;
 use crate::skills;
 use crate::thread::{
-    excerpt, InboundKind, Message, Part, Role, Thread, ThreadRef, ThreadSummary, DEFAULT_TITLE,
+    excerpt, tidy_title, InboundKind, Message, Part, Role, Thread, ThreadRef, ThreadSummary,
+    DEFAULT_TITLE,
 };
 use crate::{Error, Result};
 
@@ -312,6 +313,7 @@ impl Harness {
             json!({
                 "thread_id": t.id,
                 "title": t.title,
+                "role": t.role,
                 "model": t.model,
                 "working": self.is_running(&t.id),
                 "status": t.status,
@@ -401,14 +403,24 @@ impl Harness {
         let title = nonempty(input, "title")?;
         let task = nonempty(input, "task")?;
         let mut sub = Thread::new(&cx.thread.provider, &cx.thread.model);
-        sub.title = excerpt(title, 48);
+        sub.title = tidy_title(title);
         if sub.title.is_empty() {
             sub.title = DEFAULT_TITLE.into();
         }
         sub.parent_id = Some(cx.thread.id.clone());
+        let siblings = self.list_threads().map_err(|e| e.to_string())?;
+        sub.sub_number = Some(
+            siblings
+                .iter()
+                .filter(|t| t.parent_id.as_deref() == Some(cx.thread.id.as_str()))
+                .filter_map(|t| t.sub_number)
+                .max()
+                .unwrap_or(0)
+                + 1,
+        );
         sub.system_prompt = cx.thread.system_prompt.clone();
         self.save_new_thread(&sub).map_err(|e| e.to_string())?;
-        let note = format!("Started \"{}\": {task}", sub.title);
+        let note = format!("Started {} \"{}\": {task}", sub.role(), sub.title);
         self.log(&cx.thread.id, cx.thread, LogKind::Spawned, &note, cx.emit)
             .await;
         let message = Message::from_thread(task, cx.from(InboundKind::Task));
@@ -417,8 +429,10 @@ impl Harness {
             .await
             .map_err(|e| e.to_string())?;
         Ok(format!(
-            "Started sub-thread \"{}\" (thread_id {}). {status}",
-            sub.title, sub.id
+            "Started {} \"{}\" (thread_id {}). {status}",
+            sub.role(),
+            sub.title,
+            sub.id
         ))
     }
 
@@ -469,12 +483,17 @@ impl Harness {
                     .ok()
                     .and_then(|v| v.as_str().map(str::to_string))
                     .unwrap_or_default();
+                let who = if e.thread_role.is_empty() {
+                    format!("\"{}\"", e.thread_title)
+                } else {
+                    format!("{} \"{}\"", e.thread_role, e.thread_title)
+                };
                 format!(
                     "#{} {} [{}] {}: {}",
                     e.seq,
                     e.at.format("%H:%M:%S"),
                     kind,
-                    e.thread_title,
+                    who,
                     e.text
                 )
             })
@@ -513,7 +532,7 @@ impl Harness {
         emit: &Emit,
     ) -> Option<u64> {
         let entry = self
-            .append_log(primary_id, &by.id, &by.title, kind, text)
+            .append_log(primary_id, &by.id, &by.title, &by.role(), kind, text)
             .await
             .ok()?;
         let seq = entry.seq;

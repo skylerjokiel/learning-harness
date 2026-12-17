@@ -155,14 +155,6 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .thread-status { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-style: italic; }
 .chat-title { min-width: 0; }
 .chat-sub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.log-panel {
-  max-height: 32%; overflow-y: auto; padding: 8px 20px; border-bottom: 1px solid var(--border);
-  background: var(--panel); font-size: 12.5px; display: flex; flex-direction: column; gap: 4px;
-}
-.log-entry { display: flex; gap: 8px; align-items: baseline; }
-.log-seq, .log-time, .log-kind { color: var(--muted); flex-shrink: 0; }
-.log-entry .thread-link { flex-shrink: 0; }
-.log-text { overflow-wrap: anywhere; }
 .msg.inbound { border-left: 3px solid var(--accent); padding: 6px 12px; background: var(--panel); border-radius: 0 10px 10px 0; }
 .inbound-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .inbound-text.collapsed {
@@ -296,10 +288,25 @@ option:disabled { color: var(--muted); }
   flex-direction: column;
   min-height: 0;
 }
-.insp-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; border-bottom: 1px solid var(--border); }
-.insp-tabs { display: flex; gap: 4px; }
-.insp-tabs button { background: transparent; border-color: transparent; padding: 4px 10px; }
-.insp-tabs button.on { background: var(--surface); border-color: var(--border); font-weight: 600; }
+.insp-head { padding: 8px 12px 10px; border-bottom: 1px solid var(--border); }
+.insp-title-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.insp-title { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+/* A segmented tab picker: one bordered bar, equal segments, the chosen one filled. */
+.insp-tabs {
+  display: grid; grid-template-columns: repeat(3, 1fr); padding: 3px; gap: 3px;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--bg);
+}
+.insp-tabs button {
+  display: flex; flex-direction: column; align-items: center; gap: 1px; min-width: 0;
+  padding: 5px 6px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--muted);
+}
+.insp-tabs button:hover { background: var(--surface); color: var(--text); }
+.insp-tabs button.on { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.insp-tab-label {
+  display: block; font-weight: 600; font-size: 12.5px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
+}
+.insp-tab-hint { font-size: 10.5px; opacity: 0.8; white-space: nowrap; }
 .insp-body { flex: 1; overflow-y: auto; padding: 12px 14px 24px; font-size: 13px; }
 .insp-empty { color: var(--muted); }
 .insp-live { font-size: 12px; padding: 6px 10px; border-radius: 6px; background: var(--warn-bg); border: 1px solid var(--warn-border); margin-bottom: 10px; }
@@ -383,3 +390,39 @@ button.small { padding: 3px 8px; font-size: 12px; }
 .call-n { color: var(--muted); width: 24px; }
 .call-main { display: flex; flex-direction: column; min-width: 0; font-variant-numeric: tabular-nums; }
 .call-main .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Thread roles: Orchestrator / Sub-thread N */
+.role-badge {
+  display: inline-block; font-size: 10px; font-weight: 600; line-height: 1.5; padding: 0 6px; margin-right: 6px;
+  border-radius: 999px; vertical-align: 1px; white-space: nowrap; border: 1px solid var(--border);
+  color: var(--muted); background: var(--bg);
+}
+.role-badge.orch { color: var(--accent); border-color: var(--accent); }
+.chat-title-row { display: flex; align-items: center; min-width: 0; }
+.chat-title-row h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-title-row .role-badge { font-size: 11px; }
+.msg-meta .role-badge { margin-left: 2px; }
+.thread-meta { display: flex; align-items: center; min-width: 0; white-space: nowrap; }
+.thread-meta .thread-status { min-width: 0; font-size: 11px; }
+
+/* Inspector: Between threads (the family log) */
+.talk-intro {
+  margin: 0; padding: 10px 12px; border-radius: 8px; font-size: 12.5px; line-height: 1.5;
+  background: var(--panel); border: 1px dashed var(--border); color: var(--muted);
+}
+.talk-intro strong { color: var(--text, inherit); }
+.talk-family { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.talk-family li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.talk-entry {
+  margin-bottom: 8px; padding: 8px 10px; border-radius: 8px; background: var(--panel);
+  border: 1px solid var(--border); border-left: 3px solid var(--muted);
+}
+.talk-entry.mine { border-left-color: var(--accent); }
+.talk-head { display: flex; align-items: baseline; gap: 4px; flex-wrap: wrap; font-size: 12px; }
+.talk-head .thread-link { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.talk-verb { color: var(--muted); }
+.talk-time { margin-left: auto; color: var(--muted); font-size: 11px; }
+.talk-text { margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.talk-text.collapsed {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden;
+}

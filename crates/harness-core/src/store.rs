@@ -55,7 +55,7 @@ impl ThreadStore {
 
     /// All threads, most recently updated first. Unreadable files are skipped.
     pub fn list(&self) -> Result<Vec<ThreadSummary>> {
-        let mut out = Vec::new();
+        let mut threads = Vec::new();
         for entry in std::fs::read_dir(&self.dir)? {
             let path = entry?.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
@@ -65,11 +65,37 @@ impl ThreadStore {
                 continue;
             };
             if let Ok(thread) = serde_json::from_slice::<Thread>(&bytes) {
-                out.push(thread.summary());
+                threads.push(thread);
             }
         }
+        number_legacy_subthreads(&mut threads);
+        let mut out: Vec<ThreadSummary> = threads.iter().map(Thread::summary).collect();
         out.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
         Ok(out)
+    }
+}
+
+/// Sub-threads saved before sub-threads were numbered get numbers after
+/// their numbered siblings, in the order they were started. Only for display:
+/// nothing is written back.
+fn number_legacy_subthreads(threads: &mut [Thread]) {
+    let mut missing: Vec<usize> = (0..threads.len())
+        .filter(|&i| threads[i].parent_id.is_some() && threads[i].sub_number.is_none())
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    missing.sort_by_key(|&i| threads[i].created_at);
+    for i in missing {
+        let parent = threads[i].parent_id.clone();
+        let next = threads
+            .iter()
+            .filter(|t| t.parent_id == parent)
+            .filter_map(|t| t.sub_number)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        threads[i].sub_number = Some(next);
     }
 }
 
