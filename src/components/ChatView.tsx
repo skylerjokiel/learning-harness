@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { RoleBadge } from "./RoleBadge";
 import {
   isAllowed,
   mcpName,
@@ -73,9 +74,10 @@ export function ChatView({
     return map;
   }, [thread?.messages]);
   const titles = useMemo(() => new Map(threads.map((t) => [t.id, t.title])), [threads]);
+  const roles = useMemo(() => new Map(threads.map((t) => [t.id, t.role])), [threads]);
+  const subCount = threads.filter((t) => t.parent_id === thread?.id).length;
   const status = threads.find((t) => t.id === thread?.id)?.status;
   const [showSystem, setShowSystem] = useState(false);
-  const [showLog, setShowLog] = useState(false);
   const [showTools, setShowTools] = useState(false);
   const [inspect, setInspect] = useState<InspectorTab | null>(null);
   const [focusId, setFocusId] = useState<string | null>(null);
@@ -107,6 +109,18 @@ export function ChatView({
   }
 
   const modelValue = `${thread.provider}::${thread.model}`;
+  const talkLink = log.length > 0 && (
+    <>
+      <button
+        className="link"
+        onClick={() => setInspect("threads")}
+        title="Open what this thread's orchestrator and sub-threads say to each other"
+      >
+        {log.length} message{log.length > 1 ? "s" : ""} between threads
+      </button>
+      {" · "}
+    </>
+  );
 
   const inspectMessage = (id: string) => {
     setFocusId(id);
@@ -118,16 +132,28 @@ export function ChatView({
       <div className="chat">
         <header className="chat-head">
           <div className="chat-title">
-            <h2 title={thread.title}>{thread.title}</h2>
+            <div className="chat-title-row">
+              <RoleBadge role={roles.get(thread.id)} />
+              <h2 title={thread.title}>{thread.title}</h2>
+            </div>
             {thread.parent_id ? (
               <div className="chat-sub">
-                Sub-thread of{" "}
+                {talkLink}
+                Works for the orchestrator{" "}
                 <button className="link thread-link" onClick={() => onOpenThread(thread.parent_id!)}>
                   {titles.get(thread.parent_id) ?? "a deleted thread"}
                 </button>
+                {status && ` · ${status}`}
               </div>
             ) : (
-              status && <div className="chat-sub">{status}</div>
+              (status || subCount > 0 || log.length > 0) && (
+                <div className="chat-sub">
+                  {talkLink}
+                  {[subCount > 0 && `Runs ${subCount} sub-thread${subCount > 1 ? "s" : ""}`, status]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </div>
+              )
             )}
           </div>
           <div className="chat-controls">
@@ -144,13 +170,6 @@ export function ChatView({
               title="The tools this thread offers its model"
             >
               Tools{thread.tool_set ? ` (${thread.tool_set.tools.length})` : ""}
-            </button>
-            <button
-              className={`ghost ${showLog ? "on" : ""}`}
-              onClick={() => setShowLog((s) => !s)}
-              title="The log this thread shares with its primary and sub-threads"
-            >
-              Log{log.length ? ` (${log.length})` : ""}
             </button>
             <select
               value={modelValue}
@@ -218,7 +237,6 @@ export function ChatView({
           </div>
         )}
 
-        {showLog && <LogPanel log={log} onOpenThread={onOpenThread} />}
         {showTools && <ToolsPanel thread={thread} />}
 
         <div
@@ -236,6 +254,7 @@ export function ChatView({
               message={m}
               results={results}
               titles={titles}
+              roles={roles}
               onOpenThread={onOpenThread}
               onInspect={inspectMessage}
               inspected={!!inspect && m.id === focusId}
@@ -278,47 +297,14 @@ export function ChatView({
           live={live}
           tab={inspect}
           onTab={setInspect}
+          threads={threads}
+          log={log}
+          onOpenThread={onOpenThread}
           focusId={focusId}
           onFocus={setFocusId}
           onClose={() => setInspect(null)}
         />
       )}
-    </div>
-  );
-}
-
-const LOG_LABELS: Record<LogEntry["kind"], string> = {
-  post: "posted",
-  spawned: "started a sub-thread",
-  result: "finished",
-  ask: "asked its primary",
-  status: "set status",
-};
-
-function LogPanel({ log, onOpenThread }: { log: LogEntry[]; onOpenThread: (id: string) => void }) {
-  const end = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    end.current?.scrollIntoView({ block: "nearest" });
-  }, [log.length]);
-  return (
-    <div className="log-panel">
-      {log.length === 0 && (
-        <p className="muted small">
-          Nothing yet. This thread, its primary and its sub-threads write here as they work.
-        </p>
-      )}
-      {log.map((e) => (
-        <div key={e.seq} className={`log-entry ${e.kind}`}>
-          <span className="log-seq">#{e.seq}</span>
-          <span className="log-time">{new Date(e.at).toLocaleTimeString()}</span>
-          <button className="link thread-link" onClick={() => onOpenThread(e.thread_id)}>
-            {e.thread_title}
-          </button>
-          <span className="log-kind">{LOG_LABELS[e.kind]}</span>
-          <span className="log-text">{e.text}</span>
-        </div>
-      ))}
-      <div ref={end} />
     </div>
   );
 }
@@ -375,7 +361,7 @@ function ToolsPanel({ thread }: { thread: Thread }) {
   const set = thread.tool_set;
   if (!set)
     return (
-      <div className="log-panel">
+      <div className="tools-panel">
         <p className="muted small">
           This thread picks its tools when you send the first message: the built-in tools plus the tools of every MCP
           server turned on in Settings. They then stay the same for the whole thread.
@@ -386,7 +372,7 @@ function ToolsPanel({ thread }: { thread: Thread }) {
   const builtin = set.tools.filter((t) => !mcp.has(t.name));
   const servers = [...new Set((set.mcp ?? []).map((t) => t.server))];
   return (
-    <div className="log-panel tools-panel">
+    <div className="tools-panel">
       <p className="muted small">
         Fixed when this thread started, so every request sends the same list. Changes in Settings apply to new
         threads.

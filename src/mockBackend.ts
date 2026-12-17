@@ -514,6 +514,55 @@ function streamReply(
 }
 
 const family = (t: Thread) => t.parent_id ?? t.id;
+const roleOf = (t: Thread) => (t.parent_id ? `Sub-thread${t.sub_number ? ` ${t.sub_number}` : ""}` : "Orchestrator");
+
+// Same rules as `title_from` in crates/harness-core/src/thread.rs.
+const FILLERS = [
+  "hi there", "hey there", "hello there", "hi", "hey", "hello", "yo", "ahh", "ah", "oh", "ok", "okay", "so", "um",
+  "uh", "hmm", "well", "alright", "right", "cool", "great", "thanks", "please", "pls", "quick question", "can you",
+  "could you", "would you", "will you", "can we", "could we", "should we", "let's", "lets", "let us", "i want you to",
+  "i'd like you to", "i would like you to", "i need you to", "i want to", "i'd like to", "i would like to",
+  "i need to", "help me", "go ahead and", "also", "now", "and", "then", "just",
+];
+const DANGLING = new Set(
+  "a an the and or but to of for with in on at by from so that this my our your is are be it as into about bit".split(" "),
+);
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+function shorten(text: string): string {
+  const words: string[] = [];
+  let len = 0;
+  for (const w of text.split(/\s+/).filter(Boolean)) {
+    const add = w.length + (words.length ? 1 : 0);
+    if (words.length === 6 || (len + add > 32 && words.length)) break;
+    words.push(w);
+    len += add;
+  }
+  if (words.length === 1 && len > 32) return cap(words[0].slice(0, 32));
+  while (words.length > 1 && DANGLING.has(words[words.length - 1].replace(/[^\p{L}\p{N}]+$/u, "").toLowerCase()))
+    words.pop();
+  return cap(words.join(" ").replace(/[,.;:!?\-–—…("']+$/, "").trim());
+}
+function titleFrom(text: string): string {
+  const line = text.split("\n").find((l) => l.trim())?.trim() ?? "";
+  if (!line) return "New thread";
+  let rest = line;
+  for (;;) {
+    rest = rest.replace(/^[\s,.!;:\-–—…]+/, "");
+    const lower = rest.toLowerCase();
+    const f = FILLERS.find((f) => lower.startsWith(f) && !/^[\p{L}\p{N}']/u.test(lower.slice(f.length)));
+    if (!f) break;
+    rest = rest.slice(f.length);
+  }
+  let clause = rest.split(/(?<=.)[.?!;\n]/)[0];
+  for (const sep of [" and then ", " and also ", " and add ", " and ", ", then ", " so that ", " because ", " but "]) {
+    const i = clause.toLowerCase().indexOf(sep);
+    if (i >= 0 && clause.slice(0, i).trim().split(/\s+/).length >= 2) {
+      clause = clause.slice(0, i);
+      break;
+    }
+  }
+  return shorten(clause) || shorten(line) || "New thread";
+}
 const textOf = (m?: Message) => m?.parts.map((p) => (p.type === "text" ? p.text : "")).join("") ?? "";
 
 function log(primaryId: string, by: Thread, kind: LogKind, text: string) {
@@ -523,6 +572,7 @@ function log(primaryId: string, by: Thread, kind: LogKind, text: string) {
     at: now(),
     thread_id: by.id,
     thread_title: by.title,
+    thread_role: roleOf(by),
     kind,
     text,
   };
@@ -608,19 +658,21 @@ function runTool(thread: Thread, chain: string, call: Call): string {
     case "spawn_subthread": {
       const sub: Thread = {
         id: uid(),
-        title: i.title,
+        title: cap(i.title.trim()),
         created_at: now(),
         updated_at: now(),
         provider: thread.provider,
         model: thread.model,
         system_prompt: thread.system_prompt,
         parent_id: thread.id,
+        sub_number:
+          Math.max(0, ...[...threads.values()].filter((t) => t.parent_id === thread.id).map((t) => t.sub_number ?? 0)) + 1,
         messages: [],
       };
       threads.set(sub.id, sub);
-      log(thread.id, thread, "spawned", `Started "${sub.title}": ${i.task}`);
+      log(thread.id, thread, "spawned", `Started ${roleOf(sub)} "${sub.title}": ${i.task}`);
       const status = deliver(sub, [inbound(thread, "task", chain, i.task)]);
-      return `Started sub-thread "${sub.title}" (thread_id ${sub.id}). ${status}`;
+      return `Started ${roleOf(sub)} "${sub.title}" (thread_id ${sub.id}). ${status}`;
     }
     case "save_skill": {
       const s = saveSkill(i.name, i.description, i.instructions);
@@ -789,7 +841,7 @@ function mockTurn(thread: Thread, chain: string, byUser: boolean) {
         { name: "spawn_subthread", input: { title: "Research: risks", task: `List the risks of: ${text}` } },
       ],
       "This splits into two independent questions. I'll start a sub-thread for each.",
-      "I started two sub-threads. Their results will arrive here, and you can follow along in the **Log**.",
+      "I started two sub-threads. Their results will arrive here, and you can follow what they say to each other under **Inspect → Between threads**.",
     );
   }
   done(
@@ -825,6 +877,8 @@ export const mockBackend = {
               model: t.model,
               message_count: t.messages.length,
               parent_id: t.parent_id,
+              sub_number: t.sub_number,
+              role: roleOf(t),
               status: t.status,
               last_reply: textOf([...t.messages].reverse().find((m) => m.role === "assistant" && textOf(m))),
             })),
@@ -880,7 +934,7 @@ export const mockBackend = {
         const text = String(args.text).trim();
         const cmd = parseCommand(text);
         const skill = cmd ? findSkill(cmd.name) : undefined;
-        if (t.messages.length === 0 && t.title === "New thread") t.title = text.split("\n")[0].slice(0, 48);
+        if (t.messages.length === 0 && t.title === "New thread") t.title = titleFrom(text);
         t.messages.push({
           id: uid(),
           role: "user",

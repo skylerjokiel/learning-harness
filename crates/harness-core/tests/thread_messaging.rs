@@ -243,6 +243,9 @@ async fn a_primary_spawns_a_subthread_that_reports_back() {
     let sub = threads.iter().find(|t| t.parent_id.is_some()).unwrap();
     assert_eq!(sub.parent_id.as_deref(), Some(p.as_str()));
     assert_eq!(sub.title, "Researcher");
+    assert_eq!(sub.role, "Sub-thread 1");
+    let primary_summary = threads.iter().find(|t| t.id == p).unwrap();
+    assert_eq!(primary_summary.role, "Orchestrator");
     assert_eq!(sub.last_reply.as_deref(), Some("The answer is 42."));
 
     // The primary got the sub-thread's reply and answered it.
@@ -266,6 +269,8 @@ async fn a_primary_spawns_a_subthread_that_reports_back() {
         kinds,
         vec![LogKind::Spawned, LogKind::Post, LogKind::Result]
     );
+    assert_eq!(log[0].thread_role, "Orchestrator");
+    assert_eq!(log[1].thread_role, "Sub-thread 1");
     assert_eq!(log[1].text, "working on it");
     assert_eq!(log[2].text, "The answer is 42.");
     assert!(events

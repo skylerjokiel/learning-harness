@@ -210,6 +210,11 @@ pub struct Thread {
     /// (top-level) thread. Sub-threads can't have sub-threads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<String>,
+    /// A sub-thread's place among its primary's sub-threads, from 1, in the
+    /// order they were started. Shown as "Sub-thread 1", "Sub-thread 2"...
+    /// `None` for a primary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_number: Option<u32>,
     /// One line the thread's model keeps up to date with `set_status`, so
     /// other threads can see what it is doing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -241,6 +246,7 @@ impl Thread {
             model: model.into(),
             system_prompt: None,
             parent_id: None,
+            sub_number: None,
             status: None,
             drop_mismatched_thinking: false,
             tool_set: None,
@@ -250,6 +256,12 @@ impl Thread {
 
     pub fn is_primary(&self) -> bool {
         self.parent_id.is_none()
+    }
+
+    /// The thread's role in its family: "Orchestrator" for a primary,
+    /// "Sub-thread N" for a sub-thread.
+    pub fn role(&self) -> String {
+        role_label(self.parent_id.as_deref(), self.sub_number)
     }
 
     /// The primary thread whose family this thread is in: itself, or its parent.
@@ -274,6 +286,8 @@ impl Thread {
             model: self.model.clone(),
             message_count: self.messages.len(),
             parent_id: self.parent_id.clone(),
+            sub_number: self.sub_number,
+            role: self.role(),
             status: self.status.clone(),
             last_reply,
         }
@@ -298,6 +312,11 @@ pub struct ThreadSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_number: Option<u32>,
+    /// "Orchestrator" or "Sub-thread N"; see [`Thread::role`].
+    #[serde(default)]
+    pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     /// The start of the latest assistant reply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -315,7 +334,91 @@ pub fn excerpt(text: &str, max: usize) -> String {
     }
 }
 
-/// Title derived from the first user message: its first line, cut at ~48 chars.
+pub const ORCHESTRATOR: &str = "Orchestrator";
+
+/// "Orchestrator" for a primary thread, "Sub-thread N" for a sub-thread
+/// ("Sub-thread" if it has no number yet).
+pub fn role_label(parent_id: Option<&str>, sub_number: Option<u32>) -> String {
+    match (parent_id, sub_number) {
+        (None, _) => ORCHESTRATOR.into(),
+        (Some(_), Some(n)) => format!("Sub-thread {n}"),
+        (Some(_), None) => "Sub-thread".into(),
+    }
+}
+
+/// Longest automatic title, in characters.
+pub const TITLE_MAX_CHARS: usize = 32;
+/// Most words in an automatic title.
+pub const TITLE_MAX_WORDS: usize = 6;
+
+/// Openers that say nothing about the topic: greetings, fillers and polite
+/// request phrasing. Matched case-insensitively at the start, repeatedly.
+const FILLERS: &[&str] = &[
+    "hi there",
+    "hey there",
+    "hello there",
+    "hi",
+    "hey",
+    "hello",
+    "yo",
+    "ahh",
+    "ah",
+    "oh",
+    "ok",
+    "okay",
+    "so",
+    "um",
+    "uh",
+    "hmm",
+    "well",
+    "alright",
+    "right",
+    "cool",
+    "great",
+    "thanks",
+    "please",
+    "pls",
+    "quick question",
+    "can you",
+    "could you",
+    "would you",
+    "will you",
+    "can we",
+    "could we",
+    "should we",
+    "let's",
+    "lets",
+    "let us",
+    "i want you to",
+    "i'd like you to",
+    "i would like you to",
+    "i need you to",
+    "i want to",
+    "i'd like to",
+    "i would like to",
+    "i need to",
+    "help me",
+    "go ahead and",
+    "also",
+    "now",
+    "and",
+    "then",
+    "just",
+];
+
+/// Small words a title shouldn't end on.
+const DANGLING: &[&str] = &[
+    "a", "an", "the", "and", "or", "but", "to", "of", "for", "with", "in", "on", "at", "by",
+    "from", "so", "that", "this", "my", "our", "your", "is", "are", "be", "it", "as", "into",
+    "about", "bit",
+];
+
+/// A short, tidy title for a thread from the first message sent to it: the
+/// first clause of its first line with greetings and request phrasing
+/// ("hey, can you...") dropped, at most [`TITLE_MAX_WORDS`] words and
+/// [`TITLE_MAX_CHARS`] characters, capitalised, without trailing
+/// punctuation. Falls back to a plain cut of the first line when the clean-up
+/// leaves nothing.
 pub fn title_from(text: &str) -> String {
     let line = text
         .lines()
@@ -325,12 +428,125 @@ pub fn title_from(text: &str) -> String {
     if line.is_empty() {
         return DEFAULT_TITLE.to_string();
     }
-    const MAX: usize = 48;
-    if line.chars().count() <= MAX {
-        line.to_string()
+    let short = shorten(&first_clause(&strip_fillers(line)));
+    if !short.is_empty() {
+        return short;
+    }
+    let fallback = shorten(line);
+    if fallback.is_empty() {
+        DEFAULT_TITLE.to_string()
     } else {
-        let cut: String = line.chars().take(MAX).collect();
-        format!("{}…", cut.trim_end())
+        fallback
+    }
+}
+
+/// Tidy a title someone chose (a model naming a sub-thread): keep its words,
+/// but cap its length and capitalise it like an automatic title.
+pub fn tidy_title(title: &str) -> String {
+    let flat = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::new();
+    for w in flat.split(' ') {
+        let next = if out.is_empty() {
+            w.to_string()
+        } else {
+            format!("{out} {w}")
+        };
+        if next.chars().count() > TITLE_MAX_CHARS + 8 && !out.is_empty() {
+            break;
+        }
+        out = next;
+    }
+    let out = out.trim_end_matches(|c: char| ",;:-–—".contains(c)).trim();
+    capitalise(out)
+}
+
+fn strip_fillers(line: &str) -> String {
+    let mut rest = line.trim().to_string();
+    loop {
+        let trimmed = rest
+            .trim_start_matches(|c: char| c.is_whitespace() || ",.!;:-–—…".contains(c))
+            .to_string();
+        let lower = trimmed.to_lowercase();
+        let hit = FILLERS.iter().find(|f| {
+            lower.starts_with(*f)
+                && lower[f.len()..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !c.is_alphanumeric() && c != '\'')
+        });
+        match hit {
+            Some(f) => rest = trimmed[f.len()..].to_string(),
+            None => return trimmed,
+        }
+    }
+}
+
+/// Up to the first sentence end, or a clause break when the line runs on.
+fn first_clause(text: &str) -> String {
+    let mut end = text.len();
+    for (i, c) in text.char_indices() {
+        if ".?!;\n".contains(c) && i > 0 {
+            end = i;
+            break;
+        }
+    }
+    let s = &text[..end];
+    // Run-on request: "fix X and add Y" -> "fix X".
+    for sep in [
+        " and then ",
+        " and also ",
+        " and add ",
+        " and ",
+        ", then ",
+        " so that ",
+        " because ",
+        " but ",
+    ] {
+        if let Some(i) = s.to_lowercase().find(sep) {
+            if s[..i].split_whitespace().count() >= 2 {
+                return s[..i].to_string();
+            }
+        }
+    }
+    s.to_string()
+}
+
+fn shorten(text: &str) -> String {
+    let mut words: Vec<&str> = Vec::new();
+    let mut len = 0;
+    for w in text.split_whitespace() {
+        let add = w.chars().count() + usize::from(!words.is_empty());
+        if words.len() == TITLE_MAX_WORDS || (len + add > TITLE_MAX_CHARS && !words.is_empty()) {
+            break;
+        }
+        words.push(w);
+        len += add;
+    }
+    // A single word longer than the limit is cut.
+    if words.len() == 1 && len > TITLE_MAX_CHARS {
+        let cut: String = words[0].chars().take(TITLE_MAX_CHARS).collect();
+        return capitalise(&cut);
+    }
+    while words.len() > 1 {
+        let last = words[words.len() - 1]
+            .trim_end_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase();
+        if DANGLING.contains(&last.as_str()) {
+            words.pop();
+        } else {
+            break;
+        }
+    }
+    let joined = words.join(" ");
+    let joined = joined.trim_end_matches(|c: char| ",.;:!?-–—…(\"'".contains(c));
+    capitalise(joined.trim())
+}
+
+fn capitalise(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
     }
 }
 
@@ -340,12 +556,41 @@ mod tests {
 
     #[test]
     fn titles() {
-        assert_eq!(title_from("\n  hello world \nmore"), "hello world");
+        assert_eq!(title_from("\n  hello world \nmore"), "World");
         assert_eq!(title_from("   "), DEFAULT_TITLE);
+        assert_eq!(title_from("hello"), "Hello");
         let long = "a".repeat(100);
-        let t = title_from(&long);
-        assert!(t.ends_with('…'));
-        assert_eq!(t.chars().count(), 49);
+        assert_eq!(title_from(&long).chars().count(), TITLE_MAX_CHARS);
+        assert_eq!(
+            title_from("ahh, let's title the threads a bit nicer/shorter and add a sub-naming"),
+            "Title the threads"
+        );
+        assert_eq!(
+            title_from("I don't get the log button what's it show?"),
+            "I don't get the log button"
+        );
+        assert_eq!(
+            title_from("Can you fix the Safari export button? It does nothing."),
+            "Fix the Safari export button"
+        );
+        assert_eq!(
+            title_from("hey there, write a haiku about autumn leaves falling slowly"),
+            "Write a haiku about autumn"
+        );
+        assert_eq!(title_from("Plan a trip to Tokyo"), "Plan a trip to Tokyo");
+    }
+
+    #[test]
+    fn tidy() {
+        assert_eq!(tidy_title("research:  options"), "Research: options");
+        assert!(tidy_title(&"word ".repeat(30)).chars().count() <= TITLE_MAX_CHARS + 8);
+    }
+
+    #[test]
+    fn roles() {
+        assert_eq!(role_label(None, None), "Orchestrator");
+        assert_eq!(role_label(Some("p"), Some(2)), "Sub-thread 2");
+        assert_eq!(role_label(Some("p"), None), "Sub-thread");
     }
 
     #[test]

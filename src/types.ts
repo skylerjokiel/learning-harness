@@ -144,6 +144,8 @@ export interface Thread {
   system_prompt?: string;
   /** Set on a sub-thread: the primary thread it belongs to. */
   parent_id?: string;
+  /** A sub-thread's number among its primary's sub-threads, from 1. */
+  sub_number?: number;
   /** One line the thread's model keeps up to date. */
   status?: string;
   /** The tools this thread offers its model, fixed at its first request. */
@@ -257,6 +259,9 @@ export interface ThreadSummary {
   model: string;
   message_count: number;
   parent_id?: string;
+  sub_number?: number;
+  /** "Orchestrator" for a primary thread, "Sub-thread N" for a sub-thread. */
+  role: string;
   status?: string;
   /** Start of the latest assistant reply. */
   last_reply?: string;
@@ -270,6 +275,8 @@ export interface LogEntry {
   at: string;
   thread_id: string;
   thread_title: string;
+  /** The writer's role when it wrote; missing in older entries. */
+  thread_role?: string;
   kind: LogKind;
   text: string;
 }
