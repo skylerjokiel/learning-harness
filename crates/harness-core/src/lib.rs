@@ -34,6 +34,7 @@ pub mod harness;
 pub mod log;
 pub mod mcp;
 pub mod provider;
+pub mod search;
 pub mod settings;
 pub mod skills;
 pub mod store;

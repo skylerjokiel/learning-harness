@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { RoleBadge } from "./RoleBadge";
 import {
   isAllowed,
@@ -16,6 +16,7 @@ import {
 import { MessageView, Markdown, ThinkingBlock } from "./MessageView";
 import { Composer } from "./Composer";
 import { Inspector, type InspectorTab } from "./Inspector";
+import { FindBar, type FindRequest } from "./FindBar";
 
 /** A reply that is still streaming. */
 export interface LiveReply {
@@ -46,6 +47,9 @@ interface Props {
   onStop: () => void;
   onModelChange: (provider: string, model: string) => void;
   onSystemPrompt: (prompt: string | null) => void;
+  /** Find in this thread (Cmd/Ctrl+F); null when the find bar is closed. */
+  find: FindRequest | null;
+  onCloseFind: () => void;
 }
 
 export function ChatView({
@@ -63,6 +67,8 @@ export function ChatView({
   onStop,
   onModelChange,
   onSystemPrompt,
+  find,
+  onCloseFind,
 }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
 
@@ -91,6 +97,9 @@ export function ChatView({
 
   // Keep pinned to the bottom while content grows, unless the user scrolled up.
   const pinned = useRef(true);
+  const unpin = useCallback(() => {
+    pinned.current = false;
+  }, []);
   useEffect(() => {
     const el = scroller.current;
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
@@ -239,6 +248,15 @@ export function ChatView({
 
         {showTools && <ToolsPanel thread={thread} />}
 
+        {find && (
+          <FindBar
+            container={scroller}
+            request={find}
+            onClose={onCloseFind}
+            onScrollAway={unpin}
+          />
+        )}
+
         <div
           className="messages"
           ref={scroller}
@@ -249,8 +267,8 @@ export function ChatView({
         >
           {thread.messages.length === 0 && !live && <p className="muted center">Send a message to begin.</p>}
           {thread.messages.map((m) => (
+            <div key={m.id} data-msg-id={m.id} className="msg-anchor">
             <MessageView
-              key={m.id}
               message={m}
               results={results}
               titles={titles}
@@ -259,6 +277,7 @@ export function ChatView({
               onInspect={inspectMessage}
               inspected={!!inspect && m.id === focusId}
             />
+            </div>
           ))}
           {live && (
             <div className="msg assistant">

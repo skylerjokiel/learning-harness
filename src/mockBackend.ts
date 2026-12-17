@@ -26,6 +26,7 @@ import {
   type LogEntry,
   type LogKind,
   type Part,
+  type SearchHit,
   type ProviderStatus,
   type Settings,
   type Thread,
@@ -565,6 +566,43 @@ function titleFrom(text: string): string {
 }
 const textOf = (m?: Message) => m?.parts.map((p) => (p.type === "text" ? p.text : "")).join("") ?? "";
 
+/** Same rules as `search::search` in crates/harness-core/src/search.rs. */
+function search(query: string, limit: number): SearchHit[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  const find = (text: string) => {
+    const lower = text.toLowerCase();
+    const at = lower.indexOf(q);
+    if (at < 0) return null;
+    const start = Math.max(0, at - 40);
+    const end = Math.min(text.length, at + q.length + 100);
+    const snippet =
+      (start > 0 ? "…" : "") + text.slice(start, end).split(/\s+/).filter(Boolean).join(" ") + (end < text.length ? "…" : "");
+    return { snippet, matches: lower.split(q).length - 1 };
+  };
+  const hits: SearchHit[] = [];
+  const sorted = [...threads.values()].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  for (const t of sorted) {
+    const base = { thread_id: t.id, thread_title: t.title, role: roleOf(t), parent_id: t.parent_id, updated_at: t.updated_at };
+    let found = 0;
+    const title = find(t.title);
+    if (title) {
+      hits.push({ ...base, ...title });
+      found++;
+    }
+    for (const m of [...t.messages].reverse()) {
+      if (found >= 3 || hits.length >= limit) break;
+      const f = find(m.parts.map((p) => (p.type === "text" ? p.text : "")).filter(Boolean).join("\n"));
+      if (f) {
+        hits.push({ ...base, ...f, message_id: m.id, message_role: m.role });
+        found++;
+      }
+    }
+    if (hits.length >= limit) break;
+  }
+  return hits.slice(0, limit);
+}
+
 function log(primaryId: string, by: Thread, kind: LogKind, text: string) {
   const list = logs.get(primaryId) ?? [];
   const entry: LogEntry = {
@@ -885,6 +923,8 @@ export const mockBackend = {
         );
       case "get_thread":
         return r(get(args.id));
+      case "search_threads":
+        return r(search(String(args.query ?? ""), args.limit ?? 50));
       case "get_log":
         return r(logs.get(args.primaryId) ?? []);
       case "create_thread": {

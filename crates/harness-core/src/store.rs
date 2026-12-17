@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::search::{self, SearchHit};
 use crate::settings::write_atomic;
 use crate::thread::{Thread, ThreadSummary};
 use crate::{Error, Result};
@@ -55,6 +56,22 @@ impl ThreadStore {
 
     /// All threads, most recently updated first. Unreadable files are skipped.
     pub fn list(&self) -> Result<Vec<ThreadSummary>> {
+        let mut threads = self.load_all()?;
+        number_legacy_subthreads(&mut threads);
+        let mut out: Vec<ThreadSummary> = threads.iter().map(Thread::summary).collect();
+        out.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
+        Ok(out)
+    }
+
+    /// Finds `query` in every thread's title and messages; see [`crate::search`].
+    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+        let mut threads = self.load_all()?;
+        number_legacy_subthreads(&mut threads);
+        Ok(search::search(&threads, query, limit))
+    }
+
+    /// Every readable thread, in no particular order.
+    fn load_all(&self) -> Result<Vec<Thread>> {
         let mut threads = Vec::new();
         for entry in std::fs::read_dir(&self.dir)? {
             let path = entry?.path();
@@ -68,10 +85,7 @@ impl ThreadStore {
                 threads.push(thread);
             }
         }
-        number_legacy_subthreads(&mut threads);
-        let mut out: Vec<ThreadSummary> = threads.iter().map(Thread::summary).collect();
-        out.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
-        Ok(out)
+        Ok(threads)
     }
 }
 

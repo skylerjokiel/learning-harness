@@ -13,6 +13,7 @@ use harness_core::log::LogEntry;
 use harness_core::mcp::catalog::Integration;
 use harness_core::mcp::{McpServerConfig, McpServerStatus};
 use harness_core::provider::ProviderInfo;
+use harness_core::search::SearchHit;
 use harness_core::{
     ApprovalDecision, ApprovalRequest, Harness, ProviderRegistry, Settings, Skill, SkillInfo,
     Thread, ThreadSummary,
@@ -114,6 +115,17 @@ fn list_threads(harness: HarnessState<'_>) -> CmdResult<Vec<ThreadSummary>> {
 #[tauri::command]
 fn get_thread(harness: HarnessState<'_>, id: String) -> CmdResult<Thread> {
     harness.get_thread(&id).map_err(err)
+}
+
+#[tauri::command]
+fn search_threads(
+    harness: HarnessState<'_>,
+    query: String,
+    limit: Option<usize>,
+) -> CmdResult<Vec<SearchHit>> {
+    harness
+        .search_threads(&query, limit.unwrap_or(50))
+        .map_err(err)
 }
 
 #[tauri::command]
@@ -260,6 +272,7 @@ pub fn run() {
             resolve_approval,
             list_threads,
             get_thread,
+            search_threads,
             get_log,
             list_skills,
             get_skill,

@@ -14,6 +14,7 @@ import type {
   McpServerConfig,
   McpServerStatus,
   ProviderStatus,
+  SearchHit,
   Settings,
   Skill,
   SkillInfo,
@@ -46,6 +47,8 @@ export const api = {
     call<void>("resolve_approval", { callId, decision }),
   listThreads: () => call<ThreadSummary[]>("list_threads"),
   getThread: (id: string) => call<Thread>("get_thread", { id }),
+  /** Find text in every thread's title and messages. */
+  searchThreads: (query: string, limit?: number) => call<SearchHit[]>("search_threads", { query, limit }),
   getLog: (primaryId: string) => call<LogEntry[]>("get_log", { primaryId }),
   listSkills: () => call<SkillInfo[]>("list_skills"),
   getSkill: (name: string) => call<Skill>("get_skill", { name }),
