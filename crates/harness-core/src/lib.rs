@@ -22,6 +22,8 @@
 //! * [`tools`]: the coordination tools. Primary (top-level) threads see a
 //!   status board of the other primaries, message them, and start
 //!   sub-threads; a primary and its sub-threads share a [`log`].
+//! * [`trace`]: what the inspector shows about each model call (timing,
+//!   tokens, the request's shape, tools run), recorded as the harness works.
 
 pub mod error;
 pub mod harness;
@@ -32,6 +34,7 @@ pub mod skills;
 pub mod store;
 pub mod thread;
 pub mod tools;
+pub mod trace;
 
 pub use error::{Error, Result};
 pub use harness::Harness;

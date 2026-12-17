@@ -39,6 +39,10 @@ interface MessageProps {
   /** Thread titles by id, to name the threads tools point at. */
   titles: Map<string, string>;
   onOpenThread: (id: string) => void;
+  /** Open the inspector on this (assistant) message. */
+  onInspect?: (id: string) => void;
+  /** The inspector is showing this message. */
+  inspected?: boolean;
 }
 
 const TOOL_LABELS: Record<string, string> = {
@@ -148,7 +152,7 @@ function InboundText({ text, collapsible }: { text: string; collapsible: boolean
   );
 }
 
-export function MessageView({ message, results, titles, onOpenThread }: MessageProps) {
+export function MessageView({ message, results, titles, onOpenThread, onInspect, inspected }: MessageProps) {
   if (isToolResults(message)) return null;
   const from = message.from_thread;
   if (from) {
@@ -167,7 +171,9 @@ export function MessageView({ message, results, titles, onOpenThread }: MessageP
   }
   const isUser = message.role === "user";
   return (
-    <div className={`msg ${message.role} ${message.error ? "failed" : ""} ${message.skill ? "has-skill" : ""}`}>
+    <div
+      className={`msg ${message.role} ${message.error ? "failed" : ""} ${message.skill ? "has-skill" : ""} ${inspected ? "inspected" : ""}`}
+    >
       {!isUser && (
         <div className="msg-meta">
           {message.model}
@@ -178,6 +184,12 @@ export function MessageView({ message, results, titles, onOpenThread }: MessageP
             </span>
           )}
           {message.stop_reason === "max_tokens" && <span className="muted"> · hit max tokens</span>}
+          {message.trace && <span className="muted"> · {(message.trace.duration_ms / 1000).toFixed(1)} s</span>}
+          {onInspect && (
+            <button className="link inspect-link" onClick={() => onInspect(message.id)} title="Inspect this model call">
+              Inspect
+            </button>
+          )}
         </div>
       )}
       {message.parts.map((p, i) =>

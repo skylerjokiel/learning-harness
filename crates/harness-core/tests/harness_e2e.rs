@@ -265,3 +265,85 @@ async fn allowlist_blocks_other_models() {
     assert!(matches!(r, Err(harness_core::Error::ModelNotAllowed(_))));
     assert!(h.get_thread(&thread.id).unwrap().messages.is_empty());
 }
+
+/// A reply that calls `set_status`, with cache usage reported.
+fn status_call() -> String {
+    sse(&[
+        json!({"type":"message_start","message":{"model":"claude-opus-5-5","usage":{"input_tokens":20,"cache_creation_input_tokens":100,"cache_read_input_tokens":300,"output_tokens":1}}}),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"set_status","input":{}}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"status\":\"Inspecting\"}"}}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":9}}),
+        json!({"type":"message_stop"}),
+    ])
+}
+
+#[tokio::test]
+async fn each_model_call_is_traced_and_its_request_can_be_rebuilt() {
+    let (base_url, seen) = fake_api(vec![status_call(), reply("Done.")]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let h = Arc::new(Harness::open(dir.path(), ProviderRegistry::with_defaults()).unwrap());
+    let mut settings = Settings::default();
+    settings.allowed_models.clear();
+    settings.default_model = "claude-opus-5-5".into();
+    settings.providers.insert(
+        "anthropic".into(),
+        ProviderSettings {
+            api_key: Some("test-key".into()),
+            base_url: Some(base_url),
+        },
+    );
+    h.update_settings(settings).await.unwrap();
+    let thread = h.create_thread().await.unwrap();
+    turn(&h, &thread.id, "Set your status").await;
+
+    // user, tool-calling reply, tool results, final reply.
+    let saved = h.get_thread(&thread.id).unwrap();
+    assert_eq!(saved.messages.len(), 4);
+    let (first, last) = (&saved.messages[1], &saved.messages[3]);
+    let (t1, t2) = (first.trace.as_ref().unwrap(), last.trace.as_ref().unwrap());
+
+    // Both calls belong to one turn, in order.
+    assert_eq!(t1.turn_id, t2.turn_id);
+    assert_eq!((t1.round, t2.round), (1, 2));
+    assert_eq!(t1.requested_model, "claude-opus-5-5");
+    assert_eq!(t1.attempts, 1);
+
+    // Usage splits out the cache.
+    let u = first.usage.as_ref().unwrap();
+    assert_eq!(u.input_tokens, 420);
+    assert_eq!(u.cache_creation_input_tokens, 100);
+    assert_eq!(u.cache_read_input_tokens, 300);
+
+    // What each request held.
+    assert_eq!(t1.request.messages, 1);
+    assert!(t1.request.tools.contains(&"set_status".to_string()));
+    assert_eq!(t1.request.max_tokens, Some(64_000));
+    assert_eq!(t1.request.thinking.as_ref().unwrap()["type"], "adaptive");
+    assert_eq!(t2.request.messages, 3);
+    assert_eq!(t2.request.tool_results, 1);
+
+    // The tool the first reply called, as the harness ran it.
+    assert_eq!(t1.tool_runs.len(), 1);
+    assert_eq!(t1.tool_runs[0].name, "set_status");
+    assert!(!t1.tool_runs[0].is_error && !t1.tool_runs[0].not_run);
+    assert!(t2.tool_runs.is_empty());
+
+    // What streamed: the final reply thought, then wrote text.
+    assert_eq!(t2.stream.thinking_deltas, 1);
+    assert_eq!(t2.stream.text_chars, "Done.".len());
+    assert!(t2.first_token_ms.is_some() && t2.first_text_ms >= t2.first_token_ms);
+
+    // The rebuilt request is the one the API received, minus the key.
+    let seen = seen.lock().unwrap().clone();
+    for (i, m) in [(0, first), (1, last)] {
+        let rebuilt = h.inspect_request(&thread.id, &m.id).await.unwrap();
+        assert_eq!(rebuilt["request"]["body"], seen[i].1, "request {i}");
+        assert_eq!(rebuilt["request"]["headers"]["x-api-key"], "(hidden)");
+        assert!(rebuilt["notes"].as_array().unwrap().is_empty());
+        assert_eq!(
+            rebuilt["request"]["body"].to_string().len(),
+            m.trace.as_ref().unwrap().request.body_bytes.unwrap()
+        );
+    }
+}

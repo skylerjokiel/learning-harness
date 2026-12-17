@@ -28,6 +28,24 @@ use crate::{Error, Result};
 pub struct ModelInfo {
     pub id: String,
     pub display_name: String,
+    /// Most input tokens one request can hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    /// Most output tokens one reply can have.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u64>,
+    /// List prices, for the inspector's cost estimates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<Pricing>,
+}
+
+/// US dollars per million tokens.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Pricing {
+    pub input: f64,
+    pub output: f64,
+    pub cache_write: f64,
+    pub cache_read: f64,
 }
 
 /// Static description of a provider, for the GUI's pickers.
@@ -120,6 +138,17 @@ pub trait Provider: Send + Sync {
         settings: &ProviderSettings,
         request: ChatRequest,
     ) -> Result<EventStream>;
+
+    /// The HTTP request [`Self::stream`] would send for `request`, as JSON
+    /// (`method`, `url`, `headers` without secrets, `body`), so a person can
+    /// see exactly what the model is given. `None` if the provider can't say.
+    fn request_preview(
+        &self,
+        _settings: &ProviderSettings,
+        _request: &ChatRequest,
+    ) -> Option<serde_json::Value> {
+        None
+    }
 }
 
 /// Providers by id.
