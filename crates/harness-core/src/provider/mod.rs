@@ -60,6 +60,10 @@ pub struct ChatRequest {
     pub messages: Vec<Message>,
     /// Tools offered to the model. Empty means none.
     pub tools: Vec<ToolSpec>,
+    /// Drop earlier reasoning the provider can no longer verify (because
+    /// something before it changed) instead of failing. See
+    /// [`crate::Error::is_thinking_binding_mismatch`].
+    pub drop_mismatched_thinking: bool,
 }
 
 /// The finished assistant turn, returned as the last event of a stream.

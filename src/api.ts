@@ -4,7 +4,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { ChatEvent, LogEntry, ProviderStatus, Settings, Thread, ThreadSummary } from "./types";
+import type { ChatEvent, LogEntry, ProviderStatus, Settings, Skill, SkillInfo, Thread, ThreadSummary } from "./types";
 import { mockBackend } from "./mockBackend";
 
 const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -21,6 +21,12 @@ export const api = {
   listThreads: () => call<ThreadSummary[]>("list_threads"),
   getThread: (id: string) => call<Thread>("get_thread", { id }),
   getLog: (primaryId: string) => call<LogEntry[]>("get_log", { primaryId }),
+  listSkills: () => call<SkillInfo[]>("list_skills"),
+  getSkill: (name: string) => call<Skill>("get_skill", { name }),
+  saveSkill: (name: string, description: string, instructions: string) =>
+    call<Skill>("save_skill", { name, description, instructions }),
+  deleteSkill: (name: string) => call<void>("delete_skill", { name }),
+  skillsDir: () => call<string>("skills_dir"),
   createThread: () => call<Thread>("create_thread"),
   deleteThread: (id: string) => call<void>("delete_thread", { id }),
   renameThread: (id: string, title: string) => call<Thread>("rename_thread", { id, title }),

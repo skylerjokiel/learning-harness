@@ -17,6 +17,8 @@
 //! * [`harness`]: the orchestration loop that ties it together: take a user
 //!   message, build a request from the thread's history, stream the reply back
 //!   as [`StreamEvent`]s, run any tools the model calls, and save the result.
+//! * [`skills`]: named instructions the user runs with `/name`, and that
+//!   models can load or save with the `load_skill` and `save_skill` tools.
 //! * [`tools`]: the coordination tools. Primary (top-level) threads see a
 //!   status board of the other primaries, message them, and start
 //!   sub-threads; a primary and its sub-threads share a [`log`].
@@ -26,6 +28,7 @@ pub mod harness;
 pub mod log;
 pub mod provider;
 pub mod settings;
+pub mod skills;
 pub mod store;
 pub mod thread;
 pub mod tools;
@@ -34,5 +37,6 @@ pub use error::{Error, Result};
 pub use harness::Harness;
 pub use provider::{ChatRequest, ModelInfo, Provider, ProviderRegistry, StreamEvent};
 pub use settings::Settings;
+pub use skills::{Skill, SkillInfo, SkillStore};
 pub use store::ThreadStore;
 pub use thread::{InboundKind, Message, Part, Role, Thread, ThreadRef, ThreadSummary};

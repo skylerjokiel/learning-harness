@@ -37,6 +37,39 @@ export interface Message {
   error?: string;
   /** Set on a message another thread sent here. */
   from_thread?: ThreadRef;
+  /** Set on a user message that ran a skill with a slash command. */
+  skill?: SkillUse;
+  /** The list of skills sent to the model with this message, when it changed. */
+  skills_list?: string;
+}
+
+/** A skill as listed in the slash menu and in Settings. */
+export interface SkillInfo {
+  name: string;
+  description: string;
+  /** Compiled into the harness rather than saved by the user. */
+  builtin: boolean;
+  /** Other files in the skill's folder. */
+  files?: string[];
+}
+
+export interface Skill extends SkillInfo {
+  instructions: string;
+}
+
+/** The skill a message ran, with its instructions as they were then. */
+export interface SkillUse {
+  name: string;
+  instructions: string;
+}
+
+/**
+ * The slash command a message starts with: `/name` or `\name`, then a space
+ * or the end. Mirrors `parse_command` in crates/harness-core/src/skills.rs.
+ */
+export function parseCommand(text: string): { prefix: string; name: string; rest: string } | null {
+  const m = /^\s*([/\\])([A-Za-z0-9_-]+)(?=\s|$)([\s\S]*)$/.exec(text);
+  return m ? { prefix: m[1], name: m[2], rest: m[3] } : null;
 }
 
 /** Parts of the message, if it carries only tool results. */

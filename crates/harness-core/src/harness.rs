@@ -24,9 +24,10 @@ use uuid::Uuid;
 use crate::log::{LogEntry, LogKind, LogStore};
 use crate::provider::{ChatRequest, Completion, ProviderInfo, ProviderRegistry, StreamEvent};
 use crate::settings::Settings;
+use crate::skills::{self, Skill, SkillInfo, SkillStore, SkillUse};
 use crate::store::ThreadStore;
 use crate::thread::{title_from, Message, Part, Role, Thread, ThreadSummary, DEFAULT_TITLE};
-use crate::tools::{tool_specs, CallContext};
+use crate::tools::{skill_tool_specs, tool_specs, CallContext};
 use crate::{Error, Result};
 
 /// Progress of an assistant turn, for the UI.
@@ -72,6 +73,7 @@ pub type Emit = Arc<dyn Fn(ChatEvent) + Send + Sync>;
 pub struct Harness {
     store: ThreadStore,
     logs: LogStore,
+    pub(crate) skills: SkillStore,
     registry: ProviderRegistry,
     settings: RwLock<Settings>,
     settings_path: PathBuf,
@@ -86,13 +88,15 @@ pub struct Harness {
 }
 
 impl Harness {
-    /// `data_dir` holds `settings.json` and a `threads/` directory.
+    /// `data_dir` holds `settings.json` and the `threads/`, `logs/` and
+    /// `skills/` directories.
     pub fn open(data_dir: impl Into<PathBuf>, registry: ProviderRegistry) -> Result<Self> {
         let data_dir = data_dir.into();
         let settings_path = data_dir.join("settings.json");
         Ok(Self {
             store: ThreadStore::new(data_dir.join("threads"))?,
             logs: LogStore::new(data_dir.join("logs"))?,
+            skills: SkillStore::new(data_dir.join("skills"))?,
             registry,
             settings: RwLock::new(Settings::load(&settings_path)?),
             settings_path,
@@ -131,6 +135,34 @@ impl Harness {
         let provider = self.registry.get(provider_id)?;
         let settings = self.settings.read().await.provider(provider_id);
         Ok(provider.check_configured(&settings))
+    }
+
+    // ----- skills ---------------------------------------------------------------
+
+    pub fn list_skills(&self) -> Result<Vec<SkillInfo>> {
+        self.skills.list()
+    }
+
+    pub fn get_skill(&self, name: &str) -> Result<Skill> {
+        self.skills.get(name)
+    }
+
+    pub fn save_skill(&self, name: &str, description: &str, instructions: &str) -> Result<Skill> {
+        self.skills.save(name, description, instructions, &[])
+    }
+
+    pub fn delete_skill(&self, name: &str) -> Result<()> {
+        self.skills.delete(name)
+    }
+
+    /// The list of skills as models see it.
+    pub(crate) fn skills_list_text(&self) -> String {
+        skills::list_text(&self.skills.list().unwrap_or_default())
+    }
+
+    /// The folder user skills are saved in.
+    pub fn skills_dir(&self) -> PathBuf {
+        self.skills.dir().to_path_buf()
     }
 
     // ----- threads --------------------------------------------------------------
@@ -292,13 +324,29 @@ impl Harness {
         if text.is_empty() {
             return Err(Error::Stream("message is empty".into()));
         }
+        // `/name ...` runs a skill. Look it up before anything is saved, so an
+        // unknown command fails without touching the thread.
+        let skill = match skills::parse_command(text) {
+            Some((name, _)) => {
+                let s = self.skills.get(name)?;
+                Some(SkillUse {
+                    name: s.info.name,
+                    instructions: s.instructions,
+                })
+            }
+            None => None,
+        };
         let token = self.begin_turn(thread_id).await?;
+        let list = self.skills_list_text();
         let saved = self
             .modify(thread_id, |t| {
                 if t.messages.is_empty() && t.title == DEFAULT_TITLE {
                     t.title = title_from(text);
                 }
-                t.messages.push(Message::user(text));
+                let mut m = Message::user(text);
+                m.skill = skill;
+                skills::attach_list(&t.messages, &mut m, &list);
+                t.messages.push(m);
             })
             .await;
         let thread = match saved {
@@ -498,11 +546,37 @@ impl Harness {
             model: thread.model.clone(),
         });
 
+        let mut thread = thread;
         let mut partial = Partial::default();
-        let outcome = tokio::select! {
+        let mut outcome = tokio::select! {
             r = self.generate(&thread, thread_id, &message_id, emit, &mut partial) => r,
             _ = token.cancelled() => Err(Error::Cancelled),
         };
+        // The API refused earlier reasoning because something before it
+        // changed (for example the tools offered, after an upgrade). Remember
+        // to drop such reasoning in this thread from now on, and try once more.
+        if matches!(&outcome, Err(e) if e.is_thinking_binding_mismatch())
+            && !thread.drop_mismatched_thinking
+        {
+            if let Ok(t) = self
+                .modify(thread_id, |t| t.drop_mismatched_thinking = true)
+                .await
+            {
+                thread = t;
+                emit(ChatEvent::Notice {
+                    thread_id: thread_id.to_string(),
+                    message_id: message_id.clone(),
+                    message: "Earlier reasoning in this thread no longer matches what came \
+                              before it, so it was left out of this request."
+                        .into(),
+                });
+                partial = Partial::default();
+                outcome = tokio::select! {
+                    r = self.generate(&thread, thread_id, &message_id, emit, &mut partial) => r,
+                    _ = token.cancelled() => Err(Error::Cancelled),
+                };
+            }
+        }
 
         let mut message = Message {
             id: message_id,
@@ -516,6 +590,8 @@ impl Harness {
             usage: None,
             error: None,
             from_thread: None,
+            skill: None,
+            skills_list: None,
         };
         match outcome {
             Ok(c) => {
@@ -583,16 +659,18 @@ impl Harness {
     ) -> Result<Completion> {
         let provider = self.registry.get(&thread.provider)?;
         let settings = self.settings.read().await.provider(&thread.provider);
-        let tools = if self.settings.read().await.thread_tools {
+        let mut tools = if self.settings.read().await.thread_tools {
             tool_specs(thread.is_primary())
         } else {
             Vec::new()
         };
+        tools.extend(skill_tool_specs());
         let request = ChatRequest {
             model: thread.model.clone(),
             system: thread.system_prompt.clone(),
-            messages: thread.history().cloned().collect(),
+            messages: thread.history().map(skills::for_model).collect(),
             tools,
+            drop_mismatched_thinking: thread.drop_mismatched_thinking,
         };
         let mut stream = provider.stream(&settings, request).await?;
         let (tid, mid) = (thread_id.to_string(), message_id.to_string());

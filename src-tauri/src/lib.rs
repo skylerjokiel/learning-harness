@@ -9,7 +9,7 @@ use std::sync::Arc;
 use harness_core::harness::ChatEvent;
 use harness_core::log::LogEntry;
 use harness_core::provider::ProviderInfo;
-use harness_core::{Harness, ProviderRegistry, Settings, Thread, ThreadSummary};
+use harness_core::{Harness, ProviderRegistry, Settings, Skill, SkillInfo, Thread, ThreadSummary};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -63,6 +63,38 @@ fn get_thread(harness: HarnessState<'_>, id: String) -> CmdResult<Thread> {
 #[tauri::command]
 fn get_log(harness: HarnessState<'_>, primary_id: String) -> CmdResult<Vec<LogEntry>> {
     harness.get_log(&primary_id).map_err(err)
+}
+
+#[tauri::command]
+fn list_skills(harness: HarnessState<'_>) -> CmdResult<Vec<SkillInfo>> {
+    harness.list_skills().map_err(err)
+}
+
+#[tauri::command]
+fn get_skill(harness: HarnessState<'_>, name: String) -> CmdResult<Skill> {
+    harness.get_skill(&name).map_err(err)
+}
+
+#[tauri::command]
+fn save_skill(
+    harness: HarnessState<'_>,
+    name: String,
+    description: String,
+    instructions: String,
+) -> CmdResult<Skill> {
+    harness
+        .save_skill(&name, &description, &instructions)
+        .map_err(err)
+}
+
+#[tauri::command]
+fn delete_skill(harness: HarnessState<'_>, name: String) -> CmdResult<()> {
+    harness.delete_skill(&name).map_err(err)
+}
+
+#[tauri::command]
+fn skills_dir(harness: HarnessState<'_>) -> String {
+    harness.skills_dir().display().to_string()
 }
 
 #[tauri::command]
@@ -145,6 +177,11 @@ pub fn run() {
             list_threads,
             get_thread,
             get_log,
+            list_skills,
+            get_skill,
+            save_skill,
+            delete_skill,
+            skills_dir,
             create_thread,
             delete_thread,
             rename_thread,

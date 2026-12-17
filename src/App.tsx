@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
-import type { ChatEvent, LogEntry, ProviderStatus, Settings, Thread, ThreadSummary } from "./types";
+import type { ChatEvent, LogEntry, ProviderStatus, Settings, SkillInfo, Thread, ThreadSummary } from "./types";
 import { Sidebar } from "./components/Sidebar";
 import { ChatView, type LiveReply } from "./components/ChatView";
 import { SettingsDialog } from "./components/SettingsDialog";
@@ -13,6 +13,7 @@ export default function App() {
   const [providers, setProviders] = useState<ProviderStatus[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [error, setError] = useState<string | null>(null);
   /** The shared log of the active thread's family. */
   const [log, setLog] = useState<LogEntry[]>([]);
@@ -22,11 +23,13 @@ export default function App() {
 
   const report = useCallback((e: unknown) => setError(String(e)), []);
   const refreshThreads = useCallback(() => api.listThreads().then(setThreads).catch(report), [report]);
+  const refreshSkills = useCallback(() => api.listSkills().then(setSkills).catch(report), [report]);
   const refreshProviders = useCallback(() => api.listProviders().then(setProviders).catch(report), [report]);
 
   // Initial load.
   useEffect(() => {
     refreshProviders();
+    refreshSkills();
     api.getSettings().then(setSettings).catch(report);
     api
       .listThreads()
@@ -35,7 +38,7 @@ export default function App() {
         if (list.length > 0) setActiveId(list[0].id);
       })
       .catch(report);
-  }, [refreshProviders, report]);
+  }, [refreshProviders, refreshSkills, report]);
 
   // Load the selected thread.
   useEffect(() => {
@@ -65,6 +68,8 @@ export default function App() {
         return;
       }
       if (e.type === "message_added") {
+        // A model saved a skill: show it in the slash menu right away.
+        if (e.message.parts.some((p) => p.type === "tool_result" && p.name === "save_skill")) refreshSkills();
         if (e.thread_id === activeIdRef.current) {
           setActive((t) =>
             t && t.id === e.thread_id && !t.messages.some((m) => m.id === e.message.id)
@@ -109,7 +114,7 @@ export default function App() {
         return { ...l, [e.thread_id]: next };
       });
     });
-  }, [refreshThreads]);
+  }, [refreshThreads, refreshSkills]);
 
   const updateActive = (t: Thread) => {
     setActive(t);
@@ -207,6 +212,7 @@ export default function App() {
           onOpenThread={setActiveId}
           providers={providers}
           settings={settings}
+          skills={skills}
           live={active ? live[active.id] : undefined}
           onSend={send}
           onStop={() => active && api.stopGeneration(active.id).catch(report)}
@@ -218,6 +224,9 @@ export default function App() {
         <SettingsDialog
           settings={settings}
           providers={providers}
+          skills={skills}
+          onSkillsChanged={refreshSkills}
+          onError={report}
           onClose={() => setShowSettings(false)}
           onSave={async (s) => {
             try {
