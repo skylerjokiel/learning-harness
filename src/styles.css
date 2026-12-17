@@ -508,3 +508,14 @@ button.small { padding: 3px 8px; font-size: 12px; }
 .sub-toggle .chev { display: inline-block; transition: transform 0.12s; font-size: 10px; }
 .sub-toggle.open .chev { transform: rotate(90deg); }
 .sub-toggle .dot { margin: 0; }
+
+/* A sub-thread's reply or question in its orchestrator's chat: one line until opened */
+.msg.inbound.compact { padding: 3px 10px; font-size: 12.5px; }
+.compact-row { display: flex; align-items: baseline; gap: 6px; min-width: 0; cursor: pointer; color: var(--muted); }
+.compact-row:hover { color: var(--text); }
+.compact-row .chev { font-size: 9px; flex-shrink: 0; transition: transform 0.12s; }
+.msg.inbound.compact.open .chev { transform: rotate(90deg); }
+.compact-who { flex-shrink: 0; white-space: nowrap; cursor: default; }
+.compact-who .role-badge { margin-right: 4px; }
+.compact-preview { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); opacity: 0.75; }
+.compact-full { margin: 4px 0 4px 15px; font-size: 13.5px; }
