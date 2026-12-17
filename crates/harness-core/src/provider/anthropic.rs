@@ -12,7 +12,9 @@ use futures::StreamExt;
 use serde_json::{json, Map, Value};
 
 use super::sse::{SseEvent, SseParser};
-use super::{ChatRequest, Completion, EventStream, ModelInfo, Provider, ProviderInfo, StreamEvent};
+use super::{
+    ChatRequest, Completion, EventStream, ModelInfo, Pricing, Provider, ProviderInfo, StreamEvent,
+};
 use crate::settings::ProviderSettings;
 use crate::thread::{InboundKind, Message, Part, ProviderRaw, Role, ThreadRef, Usage};
 use crate::{Error, Result};
@@ -32,10 +34,17 @@ pub const DEFAULT_MODEL: &str = "claude-opus-5-5";
 /// Cheapest model, allowed by default while testing.
 pub const TEST_MODEL: &str = "claude-haiku-5-5";
 pub const MAX_TOKENS: u32 = 64_000;
+/// Every current Claude model reads up to 1M tokens and writes up to 128K.
+pub const CONTEXT_WINDOW: u64 = 1_000_000;
+pub const MAX_OUTPUT_TOKENS: u64 = 128_000;
 
 struct Model {
     id: &'static str,
     name: &'static str,
+    /// List prices, US dollars per million input / output tokens.
+    price: (f64, f64),
+    /// Per million tokens read from the prompt cache.
+    cache_read: f64,
     /// Whether the model accepts `fallbacks: "default"`.
     fallbacks: bool,
 }
@@ -43,21 +52,29 @@ struct Model {
 const MODELS: &[Model] = &[
     Model {
         id: "claude-opus-5-5",
+        price: (4.0, 20.0),
+        cache_read: 0.20,
         name: "Claude Opus 5.5",
         fallbacks: true,
     },
     Model {
         id: "claude-sonnet-5-5",
+        price: (2.0, 10.0),
+        cache_read: 0.10,
         name: "Claude Sonnet 5.5",
         fallbacks: true,
     },
     Model {
         id: "claude-haiku-5-5",
+        price: (0.10, 0.50),
+        cache_read: 0.01,
         name: "Claude Haiku 5.5",
         fallbacks: false,
     },
     Model {
         id: "claude-fable-5-2",
+        price: (8.0, 40.0),
+        cache_read: 0.20,
         name: "Claude Fable 5.2",
         fallbacks: true,
     },
@@ -124,6 +141,15 @@ impl Provider for AnthropicProvider {
                 .map(|m| ModelInfo {
                     id: m.id.into(),
                     display_name: m.name.into(),
+                    context_window: Some(CONTEXT_WINDOW),
+                    max_output_tokens: Some(MAX_OUTPUT_TOKENS),
+                    pricing: Some(Pricing {
+                        input: m.price.0,
+                        output: m.price.1,
+                        // Cache writes (5-minute) cost 1.25x the input price.
+                        cache_write: m.price.0 * 1.25,
+                        cache_read: m.cache_read,
+                    }),
                 })
                 .collect(),
             api_key_env: Some(API_KEY_ENV.into()),
@@ -152,20 +178,16 @@ impl Provider for AnthropicProvider {
         let fallbacks = supports_fallbacks(&request.model);
         let body = build_body(&request, fallbacks);
 
-        let mut req = self
+        let resp = self
             .http
             .post(url)
             .header("x-api-key", key)
             .header("anthropic-version", API_VERSION)
             .header("content-type", "application/json")
-            .json(&body);
-        let betas = if fallbacks {
-            format!("{FALLBACK_BETA},{THINKING_BINDING_BETA}")
-        } else {
-            THINKING_BINDING_BETA.to_string()
-        };
-        req = req.header("anthropic-beta", betas);
-        let resp = req.send().await?;
+            .header("anthropic-beta", betas(fallbacks))
+            .json(&body)
+            .send()
+            .await?;
 
         let status = resp.status();
         if !status.is_success() {
@@ -200,6 +222,30 @@ impl Provider for AnthropicProvider {
             yield StreamEvent::Completed { completion: acc.into_completion() };
         };
         Ok(Box::pin(stream))
+    }
+
+    fn request_preview(&self, settings: &ProviderSettings, request: &ChatRequest) -> Option<Value> {
+        let fallbacks = supports_fallbacks(&request.model);
+        Some(json!({
+            "method": "POST",
+            "url": format!("{}/v1/messages", Self::base_url(settings)),
+            "headers": {
+                "x-api-key": "(hidden)",
+                "anthropic-version": API_VERSION,
+                "anthropic-beta": betas(fallbacks),
+                "content-type": "application/json",
+            },
+            "body": build_body(request, fallbacks),
+        }))
+    }
+}
+
+/// The `anthropic-beta` header for a request.
+fn betas(fallbacks: bool) -> String {
+    if fallbacks {
+        format!("{FALLBACK_BETA},{THINKING_BINDING_BETA}")
+    } else {
+        THINKING_BINDING_BETA.to_string()
     }
 }
 
@@ -524,6 +570,8 @@ impl Accumulator {
         let n = |k: &str| u[k].as_u64().unwrap_or(0);
         self.usage.input_tokens +=
             n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens");
+        self.usage.cache_creation_input_tokens += n("cache_creation_input_tokens");
+        self.usage.cache_read_input_tokens += n("cache_read_input_tokens");
         self.usage.output_tokens = n("output_tokens");
     }
 
@@ -636,7 +684,9 @@ mod tests {
             c.usage,
             Usage {
                 input_tokens: 15,
-                output_tokens: 42
+                output_tokens: 42,
+                cache_creation_input_tokens: 0,
+                cache_read_input_tokens: 5,
             }
         );
         assert_eq!(

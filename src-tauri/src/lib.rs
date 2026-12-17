@@ -190,6 +190,19 @@ async fn send_message(
         .map_err(err)
 }
 
+/// The HTTP request behind an assistant message, rebuilt for the inspector.
+#[tauri::command]
+async fn inspect_request(
+    harness: HarnessState<'_>,
+    thread_id: String,
+    message_id: String,
+) -> CmdResult<serde_json::Value> {
+    harness
+        .inspect_request(&thread_id, &message_id)
+        .await
+        .map_err(err)
+}
+
 #[tauri::command]
 fn stop_generation(harness: HarnessState<'_>, thread_id: String) -> bool {
     harness.stop(&thread_id)
@@ -239,6 +252,7 @@ pub fn run() {
             send_message,
             stop_generation,
             is_generating,
+            inspect_request,
         ])
         .run(tauri::generate_context!())
         .expect("error while running the Simple AI Harness");

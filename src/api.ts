@@ -8,6 +8,7 @@ import type {
   ApprovalDecision,
   ApprovalRequest,
   ChatEvent,
+  InspectedRequest,
   LogEntry,
   McpServerConfig,
   McpServerStatus,
@@ -57,6 +58,8 @@ export const api = {
     call<Thread>("set_system_prompt", { id, prompt }),
   sendMessage: (threadId: string, text: string) =>
     call<Thread>("send_message", { threadId, text }),
+  inspectRequest: (threadId: string, messageId: string) =>
+    call<InspectedRequest>("inspect_request", { threadId, messageId }),
   stopGeneration: (threadId: string) => call<boolean>("stop_generation", { threadId }),
 
   /** Subscribe to streaming events. Returns an unsubscribe function. */

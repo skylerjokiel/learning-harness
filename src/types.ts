@@ -21,8 +21,60 @@ export interface ThreadRef {
 }
 
 export interface Usage {
+  /** Every input token the model read, cached or not: how full the context was. */
   input_tokens: number;
   output_tokens: number;
+  /** Part of input_tokens written to the prompt cache. */
+  cache_creation_input_tokens?: number;
+  /** Part of input_tokens read from the prompt cache. */
+  cache_read_input_tokens?: number;
+}
+
+/** What the request a model call sent held. Mirrors trace::RequestShape. */
+export interface RequestShape {
+  messages: number;
+  user_messages: number;
+  assistant_messages: number;
+  tool_results: number;
+  thinking_blocks: number;
+  system_chars: number;
+  tools: string[];
+  body_bytes?: number;
+  max_tokens?: number;
+  thinking?: Record<string, unknown>;
+  drop_mismatched_thinking?: boolean;
+}
+
+/** A tool call the harness handled. Mirrors trace::ToolRun. */
+export interface ToolRun {
+  tool_call_id: string;
+  name: string;
+  duration_ms: number;
+  result_chars: number;
+  is_error: boolean;
+  not_run?: boolean;
+}
+
+/** How one model call went. Mirrors trace::RequestTrace. */
+export interface RequestTrace {
+  turn_id: string;
+  round: number;
+  requested_model: string;
+  started_at: string;
+  first_token_ms?: number;
+  first_text_ms?: number;
+  duration_ms: number;
+  attempts: number;
+  request: RequestShape;
+  stream: { text_deltas: number; thinking_deltas: number; text_chars: number; thinking_chars: number };
+  notices?: string[];
+  tool_runs?: ToolRun[];
+}
+
+/** A rebuilt HTTP request, from the inspect_request command. */
+export interface InspectedRequest {
+  notes: string[];
+  request: { method: string; url: string; headers: Record<string, string>; body: unknown };
 }
 
 export interface Message {
@@ -41,6 +93,10 @@ export interface Message {
   skill?: SkillUse;
   /** The list of skills sent to the model with this message, when it changed. */
   skills_list?: string;
+  /** The provider's own form of an assistant reply (its content blocks). */
+  raw?: { provider: string; model: string; content: unknown };
+  /** How the model call behind an assistant reply went. */
+  trace?: RequestTrace;
 }
 
 /** A skill as listed in the slash menu and in Settings. */
@@ -78,6 +134,8 @@ export const isToolResults = (m: Message) =>
 
 export interface Thread {
   id: string;
+  /** Earlier reasoning that no longer matches is dropped instead of failing. */
+  drop_mismatched_thinking?: boolean;
   title: string;
   created_at: string;
   updated_at: string;
@@ -193,6 +251,10 @@ export interface LogEntry {
 export interface ModelInfo {
   id: string;
   display_name: string;
+  context_window?: number;
+  max_output_tokens?: number;
+  /** US dollars per million tokens. */
+  pricing?: { input: number; output: number; cache_write: number; cache_read: number };
 }
 
 export interface ProviderStatus {

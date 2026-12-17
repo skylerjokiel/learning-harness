@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::skills::SkillUse;
 use crate::tools::ToolSet;
+use crate::trace::RequestTrace;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -53,10 +54,25 @@ pub struct ProviderRaw {
     pub content: serde_json::Value,
 }
 
+/// Tokens a model call used, as the provider reported them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Usage {
+    /// Every input token the model read, cached or not (the sum of the three
+    /// kinds below plus the uncached rest). This is how full the context
+    /// window was for the call.
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// Part of `input_tokens` written to the prompt cache by this call.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_creation_input_tokens: u64,
+    /// Part of `input_tokens` read from the prompt cache (billed at a fraction
+    /// of the normal price).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_read_input_tokens: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -91,6 +107,11 @@ pub struct Message {
     /// tool list so earlier requests stay unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skills_list: Option<String>,
+    /// How the model call that produced this assistant message went: timing,
+    /// what was sent, what streamed back, and the tools it ran. For the
+    /// inspector; never sent to a model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace: Option<RequestTrace>,
 }
 
 /// Why another thread put a message in this one.
@@ -135,6 +156,7 @@ impl Message {
             from_thread: None,
             skill: None,
             skills_list: None,
+            trace: None,
         }
     }
 

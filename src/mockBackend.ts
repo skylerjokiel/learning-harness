@@ -18,6 +18,9 @@ import {
   type Skill,
   type ChatEvent,
   type Message,
+  type ModelInfo,
+  type RequestTrace,
+  type ToolRun,
   type InboundKind,
   type LogEntry,
   type LogKind,
@@ -27,16 +30,27 @@ import {
   type Thread,
 } from "./types";
 
+/** Same figures as MODELS in crates/harness-core/src/provider/anthropic.rs. */
+function model(id: string, display_name: string, input: number, output: number, cache_read: number): ModelInfo {
+  return {
+    id,
+    display_name,
+    context_window: 1_000_000,
+    max_output_tokens: 128_000,
+    pricing: { input, output, cache_write: input * 1.25, cache_read },
+  };
+}
+
 const providers: ProviderStatus[] = [
   {
     id: "anthropic",
     display_name: "Claude (Anthropic)",
     default_model: "claude-opus-5-5",
     models: [
-      { id: "claude-opus-5-5", display_name: "Claude Opus 5.5" },
-      { id: "claude-sonnet-5-5", display_name: "Claude Sonnet 5.5" },
-      { id: "claude-haiku-5-5", display_name: "Claude Haiku 5.5" },
-      { id: "claude-fable-5-2", display_name: "Claude Fable 5.2" },
+      model("claude-opus-5-5", "Claude Opus 5.5", 4, 20, 0.2),
+      model("claude-sonnet-5-5", "Claude Sonnet 5.5", 2, 10, 0.1),
+      model("claude-haiku-5-5", "Claude Haiku 5.5", 0.1, 0.5, 0.01),
+      model("claude-fable-5-2", "Claude Fable 5.2", 8, 40, 0.2),
     ],
     api_key_env: "ANTHROPIC_API_KEY",
     problem: null,
@@ -298,6 +312,69 @@ function touch(t: Thread): Thread {
   return structuredClone(t);
 }
 
+// ----- traces, so the inspector has something to show ----------------------------
+
+/** Tools the core offers, by thread kind (see tool_specs in tools.rs). */
+const toolNames = (t: Thread) =>
+  settings.thread_tools
+    ? t.parent_id
+      ? ["ask_primary", "post_to_log", "read_log", "set_status", "load_skill", "save_skill"]
+      : ["list_threads", "read_thread", "send_to_primary", "spawn_subthread", "post_to_log", "read_log", "set_status", "load_skill", "save_skill"]
+    : ["load_skill", "save_skill"];
+
+/** The turn each thread is in: its id and how many model calls it made. */
+const turns = new Map<string, { id: string; round: number }>();
+
+/** Rough tokens: about four characters each, plus ~260 per tool definition. */
+function estimateInput(t: Thread): number {
+  const chars = t.messages
+    .filter((m) => !m.error)
+    .reduce((a, m) => a + m.parts.reduce((b, p) => b + JSON.stringify(p).length, 0), 0);
+  return Math.round((chars + (t.system_prompt?.length ?? 0)) / 4) + toolNames(t).length * 260 + 40;
+}
+
+function requestShape(t: Thread) {
+  const history = t.messages.filter((m) => !m.error);
+  const parts = history.flatMap((m) => m.parts);
+  const tools = toolNames(t);
+  return {
+    messages: history.length,
+    user_messages: history.filter((m) => m.role === "user").length,
+    assistant_messages: history.filter((m) => m.role === "assistant").length,
+    tool_results: parts.filter((p) => p.type === "tool_result").length,
+    thinking_blocks: parts.filter((p) => p.type === "thinking").length,
+    system_chars: t.system_prompt?.length ?? 0,
+    tools,
+    body_bytes: JSON.stringify(requestBody(t, history)).length,
+    max_tokens: 64000,
+    thinking: { type: "adaptive", display: "summarized", block_binding: { prefix_mismatch_behavior: "error" } },
+  };
+}
+
+/** Roughly the body the core would send (see build_body in anthropic.rs). */
+function requestBody(t: Thread, history: Message[]) {
+  return {
+    model: t.model,
+    max_tokens: 64000,
+    stream: true,
+    thinking: { type: "adaptive", display: "summarized", block_binding: { prefix_mismatch_behavior: "error" } },
+    ...(t.system_prompt ? { system: t.system_prompt } : {}),
+    tools: toolNames(t).map((name) => ({ name, description: "(the browser mock leaves tool descriptions out)", input_schema: { type: "object" } })),
+    messages: history.map((m) => ({
+      role: m.role,
+      content: m.parts.map((p) =>
+        p.type === "text"
+          ? { type: "text", text: p.text }
+          : p.type === "thinking"
+            ? { type: "thinking", thinking: p.text, signature: "(mock)" }
+            : p.type === "tool_call"
+              ? { type: "tool_use", id: p.id, name: p.name, input: p.input }
+              : { type: "tool_result", tool_use_id: p.tool_call_id, content: p.content, is_error: p.is_error || undefined },
+      ),
+    })),
+  };
+}
+
 /** Stream `thinking` then `text` as one assistant reply; calls `done` with the message. */
 function streamReply(
   thread: Thread,
@@ -307,6 +384,16 @@ function streamReply(
   done: (msg: Message, stopped: boolean) => void,
 ) {
   const messageId = uid();
+  const turn = turns.get(thread.id) ?? { id: uid(), round: 0 };
+  turn.round++;
+  turns.set(thread.id, turn);
+  const shape = requestShape(thread);
+  const input = estimateInput(thread);
+  const startedAt = now();
+  const t0 = performance.now();
+  let firstToken: number | undefined;
+  let firstText: number | undefined;
+  const stream = { text_deltas: 0, thinking_deltas: 0, text_chars: 0, thinking_chars: 0 };
   emit({ type: "started", thread_id: thread.id, message_id: messageId, model: thread.model });
   const chunks = [
     ...(thinking.match(/.{1,12}/g) ?? []).map((t) => ({ kind: "thinking" as const, t })),
@@ -327,15 +414,50 @@ function streamReply(
       provider: thread.provider,
       model: thread.model,
       stop_reason: error ? undefined : extra.length ? "tool_use" : "end_turn",
-      usage: error ? undefined : { input_tokens: 42, output_tokens: 64 },
+      usage: error
+        ? undefined
+        : {
+            input_tokens: input,
+            output_tokens: Math.round((thinking.length + text.length + JSON.stringify(extra).length) / 4) + 8,
+          },
       error,
+      raw: {
+        provider: "anthropic",
+        model: thread.model,
+        content: parts.map((p) =>
+          p.type === "thinking"
+            ? { type: "thinking", thinking: p.text, signature: "(mock)" }
+            : p.type === "tool_call"
+              ? { type: "tool_use", id: p.id, name: p.name, input: p.input }
+              : p,
+        ),
+      },
+      trace: {
+        turn_id: turn.id,
+        round: turn.round,
+        requested_model: thread.model,
+        started_at: startedAt,
+        first_token_ms: firstToken,
+        first_text_ms: firstText,
+        duration_ms: Math.round(performance.now() - t0),
+        attempts: 1,
+        request: shape,
+        stream,
+      } satisfies RequestTrace,
     };
     done(msg, !!error);
   };
+  let wait = 12; // ticks before the first token, like a model thinking
   const timer = setInterval(() => {
+    if (wait-- > 0) return;
     const c = chunks[i++];
     if (!c) return finish();
     if (c.kind === "text") sent += c.t;
+    const at = Math.round(performance.now() - t0);
+    firstToken ??= at;
+    if (c.kind === "text") firstText ??= at;
+    stream[c.kind === "text" ? "text_deltas" : "thinking_deltas"]++;
+    stream[c.kind === "text" ? "text_chars" : "thinking_chars"] += c.t.length;
     emit({
       type: c.kind === "text" ? "text_delta" : "thinking_delta",
       thread_id: thread.id,
@@ -388,6 +510,7 @@ function mentionedPrimary(thread: Thread, text: string): Thread | undefined {
 
 function endTurn(thread: Thread, last: Message, chain: string, byUser: boolean) {
   running.delete(thread.id);
+  turns.delete(thread.id);
   thread.messages.push(last);
   touch(thread);
   emit({ type: "finished", thread_id: thread.id, message: last });
@@ -472,17 +595,24 @@ function toolRound(thread: Thread, chain: string, byUser: boolean, calls: Call[]
   const parts: Part[] = calls.map((c) => ({ type: "tool_call", id: `toolu_${uid().slice(0, 8)}`, ...c }));
   streamReply(thread, thinking, "", parts, (msg, stopped) => {
     if (stopped) return endTurn(thread, msg, chain, byUser);
-    thread.messages.push(msg);
-    emit({ type: "message_added", thread_id: thread.id, message: msg });
+    const runs: ToolRun[] = [];
     const results: Message = {
       id: uid(),
       role: "user",
       parts: parts.map((p) => {
         const call = p as Extract<Part, { type: "tool_call" }>;
-        return { type: "tool_result", tool_call_id: call.id, name: call.name, content: runTool(thread, chain, call) };
+        const t0 = performance.now();
+        const content = runTool(thread, chain, call);
+        // Mock tools are instant; pretend they took a little while.
+        const duration_ms = Math.round(performance.now() - t0) + 40 + Math.round(Math.random() * 120);
+        runs.push({ tool_call_id: call.id, name: call.name, duration_ms, result_chars: content.length, is_error: false });
+        return { type: "tool_result", tool_call_id: call.id, name: call.name, content } as Part;
       }),
       created_at: now(),
     };
+    msg.trace!.tool_runs = runs;
+    thread.messages.push(msg);
+    emit({ type: "message_added", thread_id: thread.id, message: msg });
     thread.messages.push(results);
     emit({ type: "message_added", thread_id: thread.id, message: results });
     streamReply(thread, "", closing, [], (final) => endTurn(thread, final, chain, byUser));
@@ -765,6 +895,26 @@ export const mockBackend = {
       }
       case "skills_dir":
         return r("~/Library/Application Support/dev.simpleharness.app/skills");
+      case "inspect_request": {
+        const t = get(args.threadId);
+        const idx = t.messages.findIndex((m) => m.id === args.messageId);
+        if (idx < 0) throw `no message ${args.messageId} in this thread`;
+        const history = t.messages.slice(0, idx).filter((m) => !m.error);
+        return r({
+          notes: ["Browser mock: an approximation of the request the Rust core builds, with tool descriptions left out."],
+          request: {
+            method: "POST",
+            url: "https://api.anthropic.com/v1/messages",
+            headers: {
+              "x-api-key": "(hidden)",
+              "anthropic-version": "2026-10-21",
+              "anthropic-beta": "thinking-binding-controls-2026-08-01",
+              "content-type": "application/json",
+            },
+            body: requestBody(t, history),
+          },
+        });
+      }
       case "stop_generation": {
         const stop = running.get(args.threadId);
         stop?.();

@@ -14,6 +14,7 @@ import {
 } from "../types";
 import { MessageView, Markdown, ThinkingBlock } from "./MessageView";
 import { Composer } from "./Composer";
+import { Inspector, type InspectorTab } from "./Inspector";
 
 /** A reply that is still streaming. */
 export interface LiveReply {
@@ -76,11 +77,14 @@ export function ChatView({
   const [showSystem, setShowSystem] = useState(false);
   const [showLog, setShowLog] = useState(false);
   const [showTools, setShowTools] = useState(false);
+  const [inspect, setInspect] = useState<InspectorTab | null>(null);
+  const [focusId, setFocusId] = useState<string | null>(null);
   const [systemDraft, setSystemDraft] = useState("");
 
   useEffect(() => {
     setSystemDraft(thread?.system_prompt ?? "");
     setShowSystem(false);
+    setFocusId(null);
   }, [thread?.id]);
 
   // Keep pinned to the bottom while content grows, unless the user scrolled up.
@@ -104,147 +108,181 @@ export function ChatView({
 
   const modelValue = `${thread.provider}::${thread.model}`;
 
+  const inspectMessage = (id: string) => {
+    setFocusId(id);
+    setInspect("request");
+  };
+
   return (
-    <div className="chat">
-      <header className="chat-head">
-        <div className="chat-title">
-          <h2 title={thread.title}>{thread.title}</h2>
-          {thread.parent_id ? (
-            <div className="chat-sub">
-              Sub-thread of{" "}
-              <button className="link thread-link" onClick={() => onOpenThread(thread.parent_id!)}>
-                {titles.get(thread.parent_id) ?? "a deleted thread"}
-              </button>
-            </div>
-          ) : (
-            status && <div className="chat-sub">{status}</div>
-          )}
-        </div>
-        <div className="chat-controls">
-          <button
-            className={`ghost ${showTools ? "on" : ""}`}
-            onClick={() => setShowTools((s) => !s)}
-            title="The tools this thread offers its model"
-          >
-            Tools{thread.tool_set ? ` (${thread.tool_set.tools.length})` : ""}
-          </button>
-          <button
-            className={`ghost ${showLog ? "on" : ""}`}
-            onClick={() => setShowLog((s) => !s)}
-            title="The log this thread shares with its primary and sub-threads"
-          >
-            Log{log.length ? ` (${log.length})` : ""}
-          </button>
-          <select
-            value={modelValue}
-            disabled={!!live}
-            onChange={(e) => {
-              const [p, m] = e.target.value.split("::");
-              onModelChange(p, m);
-            }}
-          >
-            {providers.map((p) => (
-              <optgroup key={p.id} label={p.display_name}>
-                {p.models.map((m) => (
-                  <option key={m.id} value={`${p.id}::${m.id}`} disabled={!isAllowed(settings, m.id)}>
-                    {m.display_name}
-                    {isAllowed(settings, m.id) ? "" : " (not allowed)"}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-            {!providers.some((p) => p.id === thread.provider && p.models.some((m) => m.id === thread.model)) && (
-              <option value={modelValue}>{thread.model}</option>
+    <div className="chat-wrap">
+      <div className="chat">
+        <header className="chat-head">
+          <div className="chat-title">
+            <h2 title={thread.title}>{thread.title}</h2>
+            {thread.parent_id ? (
+              <div className="chat-sub">
+                Sub-thread of{" "}
+                <button className="link thread-link" onClick={() => onOpenThread(thread.parent_id!)}>
+                  {titles.get(thread.parent_id) ?? "a deleted thread"}
+                </button>
+              </div>
+            ) : (
+              status && <div className="chat-sub">{status}</div>
             )}
-          </select>
-          <button
-            className={`ghost ${thread.system_prompt ? "on" : ""}`}
-            onClick={() => setShowSystem((s) => !s)}
-            title="System prompt for this thread"
-          >
-            System prompt
-          </button>
-        </div>
-      </header>
-
-      {!isAllowed(settings, thread.model) && (
-        <div className="banner warn">
-          <span>
-            This thread uses {thread.model}, which isn't in the allowed models. Pick an allowed model above to keep
-            chatting.
-          </span>
-        </div>
-      )}
-
-      {showSystem && (
-        <div className="system-editor">
-          <textarea
-            rows={4}
-            placeholder="Instructions Claude should follow for this whole thread…"
-            value={systemDraft}
-            onChange={(e) => setSystemDraft(e.target.value)}
-          />
-          <div className="row end">
-            <button className="ghost" onClick={() => setShowSystem(false)}>
-              Cancel
+          </div>
+          <div className="chat-controls">
+            <button
+              className={`ghost ${inspect ? "on" : ""}`}
+              onClick={() => setInspect((s) => (s ? null : "thread"))}
+              title="See how the harness and the model worked through this thread"
+            >
+              Inspect
             </button>
             <button
-              className="primary"
-              onClick={() => {
-                onSystemPrompt(systemDraft.trim() || null);
-                setShowSystem(false);
+              className={`ghost ${showTools ? "on" : ""}`}
+              onClick={() => setShowTools((s) => !s)}
+              title="The tools this thread offers its model"
+            >
+              Tools{thread.tool_set ? ` (${thread.tool_set.tools.length})` : ""}
+            </button>
+            <button
+              className={`ghost ${showLog ? "on" : ""}`}
+              onClick={() => setShowLog((s) => !s)}
+              title="The log this thread shares with its primary and sub-threads"
+            >
+              Log{log.length ? ` (${log.length})` : ""}
+            </button>
+            <select
+              value={modelValue}
+              disabled={!!live}
+              onChange={(e) => {
+                const [p, m] = e.target.value.split("::");
+                onModelChange(p, m);
               }}
             >
-              Save
+              {providers.map((p) => (
+                <optgroup key={p.id} label={p.display_name}>
+                  {p.models.map((m) => (
+                    <option key={m.id} value={`${p.id}::${m.id}`} disabled={!isAllowed(settings, m.id)}>
+                      {m.display_name}
+                      {isAllowed(settings, m.id) ? "" : " (not allowed)"}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+              {!providers.some((p) => p.id === thread.provider && p.models.some((m) => m.id === thread.model)) && (
+                <option value={modelValue}>{thread.model}</option>
+              )}
+            </select>
+            <button
+              className={`ghost ${thread.system_prompt ? "on" : ""}`}
+              onClick={() => setShowSystem((s) => !s)}
+              title="System prompt for this thread"
+            >
+              System prompt
             </button>
           </div>
-        </div>
-      )}
+        </header>
 
-      {showLog && <LogPanel log={log} onOpenThread={onOpenThread} />}
-      {showTools && <ToolsPanel thread={thread} />}
-
-      <div
-        className="messages"
-        ref={scroller}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-        }}
-      >
-        {thread.messages.length === 0 && !live && <p className="muted center">Send a message to begin.</p>}
-        {thread.messages.map((m) => (
-          <MessageView key={m.id} message={m} results={results} titles={titles} onOpenThread={onOpenThread} />
-        ))}
-        {live && (
-          <div className="msg assistant">
-            <div className="msg-meta">{live.model}</div>
-            {live.notices.map((n, i) => (
-              <div key={i} className="notice">
-                {n}
-              </div>
-            ))}
-            {live.thinking && (
-              <ThinkingBlock text={live.thinking} live={!live.text && !live.runningTool && !approvals.length} />
-            )}
-            {live.text ? (
-              <Markdown text={live.text} />
-            ) : (
-              !live.thinking && !live.runningTool && !approvals.length && <div className="typing">●●●</div>
-            )}
-            {live.runningTool && !approvals.length && (
-              <div className="tool-running">
-                <span className="dot" /> Running <ToolName name={live.runningTool} />…
-              </div>
-            )}
+        {!isAllowed(settings, thread.model) && (
+          <div className="banner warn">
+            <span>
+              This thread uses {thread.model}, which isn't in the allowed models. Pick an allowed model above to keep
+              chatting.
+            </span>
           </div>
         )}
-        {approvals.map((a) => (
-          <ApprovalCard key={a.call_id} request={a} onResolve={onResolveApproval} />
-        ))}
-      </div>
 
-      <Composer busy={!!live} skills={skills} onSend={onSend} onStop={onStop} />
+        {showSystem && (
+          <div className="system-editor">
+            <textarea
+              rows={4}
+              placeholder="Instructions Claude should follow for this whole thread…"
+              value={systemDraft}
+              onChange={(e) => setSystemDraft(e.target.value)}
+            />
+            <div className="row end">
+              <button className="ghost" onClick={() => setShowSystem(false)}>
+                Cancel
+              </button>
+              <button
+                className="primary"
+                onClick={() => {
+                  onSystemPrompt(systemDraft.trim() || null);
+                  setShowSystem(false);
+                }}
+              >
+                Save
+              </button>
+            </div>
+          </div>
+        )}
+
+        {showLog && <LogPanel log={log} onOpenThread={onOpenThread} />}
+        {showTools && <ToolsPanel thread={thread} />}
+
+        <div
+          className="messages"
+          ref={scroller}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+          }}
+        >
+          {thread.messages.length === 0 && !live && <p className="muted center">Send a message to begin.</p>}
+          {thread.messages.map((m) => (
+            <MessageView
+              key={m.id}
+              message={m}
+              results={results}
+              titles={titles}
+              onOpenThread={onOpenThread}
+              onInspect={inspectMessage}
+              inspected={!!inspect && m.id === focusId}
+            />
+          ))}
+          {live && (
+            <div className="msg assistant">
+              <div className="msg-meta">{live.model}</div>
+              {live.notices.map((n, i) => (
+                <div key={i} className="notice">
+                  {n}
+                </div>
+              ))}
+              {live.thinking && (
+                <ThinkingBlock text={live.thinking} live={!live.text && !live.runningTool && !approvals.length} />
+              )}
+              {live.text ? (
+                <Markdown text={live.text} />
+              ) : (
+                !live.thinking && !live.runningTool && !approvals.length && <div className="typing">●●●</div>
+              )}
+              {live.runningTool && !approvals.length && (
+                <div className="tool-running">
+                  <span className="dot" /> Running <ToolName name={live.runningTool} />…
+                </div>
+              )}
+            </div>
+          )}
+          {approvals.map((a) => (
+            <ApprovalCard key={a.call_id} request={a} onResolve={onResolveApproval} />
+          ))}
+        </div>
+
+        <Composer busy={!!live} skills={skills} onSend={onSend} onStop={onStop} />
+      </div>
+      {inspect && (
+        <Inspector
+          thread={thread}
+          providers={providers}
+          live={live}
+          tab={inspect}
+          onTab={setInspect}
+          focusId={focusId}
+          onFocus={setFocusId}
+          onClose={() => setInspect(null)}
+        />
+      )}
     </div>
   );
 }

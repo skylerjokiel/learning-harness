@@ -18,6 +18,10 @@ models, ...) can be added without touching the rest of the app.
 - Threads working together (see below): a status board of the other primary
   threads, sub-threads a primary can start, a shared log per family, and a
   cap on automatic wake-ups so threads can't run away talking to each other
+- An inspector (see below) for learning how the harness works: per thread,
+  every model call, the tokens it used, how full the context window got and
+  where the time went; per call, what was sent, what came back, the tools run
+  and the exact HTTP request
 - Skills (see below): type `/` to pick a saved set of instructions and run
   it; a built-in `/create-skill` writes new ones with you
 - MCP servers (see below): add stdio or HTTP servers in Settings and models
@@ -200,6 +204,30 @@ Models get tools from two places: the harness's built-in tools
   tools. `target/debug/mock-mcp-server` (built with the crate) is a small
   notes server for tests and demos; `--legacy`, `--modern-only`, `--http
   ADDR` and `--sse` pick how it behaves.
+### Inspector
+
+Click **Inspect** in a thread's header, or **Inspect** next to any reply.
+
+- **Thread** sums up every model call: calls and turns, tool calls, tokens in
+  and out (with how much came from the prompt cache), model time, an estimated
+  cost at list prices, how full the context window got, a chart of what each
+  call read and wrote, a timeline of where the time went (waiting for the
+  first token, streaming, running tools), every turn with its calls, and the
+  tools used.
+- **Request** takes one call apart, starting with a plain-language account of
+  what happened: timing (time to first token, first visible text, total),
+  tokens by kind, what the request held (messages, tool results, earlier
+  reasoning replayed, system prompt, tools offered, reasoning settings, body
+  size), the stop reason and what it means, the reasoning summary, the raw
+  response blocks, the tools the harness ran and how long each took, and the
+  full HTTP request, rebuilt by the core exactly as it was sent (the API key
+  hidden).
+
+A *turn* starts when a message wakes a thread and loops (model call, run
+tools, model call...) until a reply asks for no tools; each loop is a
+*round*. The data comes from a `trace` the core saves on every assistant
+message (`crates/harness-core/src/trace.rs`). Replies saved before the
+inspector existed show their tokens and content but no timings.
 
 ### Claude request settings
 
