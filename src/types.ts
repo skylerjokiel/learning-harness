@@ -336,3 +336,17 @@ export type ChatEvent =
   | { type: "approval_resolved"; thread_id: string; call_id: string; decision: ApprovalDecision }
   | { type: "log_appended"; primary_id: string; entry: LogEntry }
   | { type: "finished"; thread_id: string; message: Message };
+
+/** A global search result. Mirrors search::SearchHit. */
+export interface SearchHit {
+  thread_id: string;
+  thread_title: string;
+  role: string;
+  parent_id?: string;
+  /** Unset for a match in the thread's title. */
+  message_id?: string;
+  message_role?: "user" | "assistant";
+  snippet: string;
+  matches: number;
+  updated_at: string;
+}

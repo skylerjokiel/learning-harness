@@ -423,6 +423,11 @@ impl Harness {
         self.store.list()
     }
 
+    /// Global search over thread titles and message text.
+    pub fn search_threads(&self, query: &str, limit: usize) -> Result<Vec<crate::search::SearchHit>> {
+        self.store.search(query, limit)
+    }
+
     pub fn get_thread(&self, id: &str) -> Result<Thread> {
         self.store.load(id)
     }

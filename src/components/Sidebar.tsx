@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { ThreadSummary } from "../types";
 import { RoleBadge } from "./RoleBadge";
+import { keyLabel } from "../shortcuts";
 
 interface Props {
   threads: ThreadSummary[];
@@ -11,6 +12,7 @@ interface Props {
   isMock: boolean;
   onSelect: (id: string) => void;
   onNew: () => void;
+  onSearch: () => void;
   onDelete: (id: string) => void;
   onRename: (id: string, title: string) => void;
   onSettings: () => void;
@@ -114,10 +116,14 @@ export function Sidebar(p: Props) {
     <aside className="sidebar">
       <div className="sidebar-head">
         <span className="brand">Learning Harness</span>
-        <button className="primary" onClick={p.onNew} title="New thread">
+        <button className="primary" onClick={p.onNew} title={`New orchestrator thread (${keyLabel("n")})`}>
           + New
         </button>
       </div>
+      <button className="search-launch" onClick={p.onSearch} title="Search every thread">
+        <span>Search</span>
+        <kbd>{keyLabel("k")}</kbd>
+      </button>
       <nav className="thread-list">
         {p.threads.length === 0 && <p className="muted pad">No threads yet.</p>}
         {ordered.map(({ t, sub }) => (

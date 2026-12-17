@@ -14,6 +14,9 @@ import type {
 import { Sidebar } from "./components/Sidebar";
 import { ChatView, type LiveReply } from "./components/ChatView";
 import { SettingsDialog } from "./components/SettingsDialog";
+import { SearchPalette } from "./components/SearchPalette";
+import type { FindRequest } from "./components/FindBar";
+import { hasMod } from "./shortcuts";
 
 export default function App() {
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
@@ -25,6 +28,10 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [error, setError] = useState<string | null>(null);
+  /** Global search (Cmd/Ctrl+K) is open. */
+  const [showSearch, setShowSearch] = useState(false);
+  /** Find in the current thread (Cmd/Ctrl+F). */
+  const [find, setFind] = useState<FindRequest | null>(null);
   /** The shared log of the active thread's family. */
   const [log, setLog] = useState<LogEntry[]>([]);
   /** Tool calls waiting for the user to allow them, in every thread. */
@@ -159,12 +166,50 @@ export default function App() {
     try {
       const t = await api.createThread();
       setActive(t);
+      setFind(null);
       setActiveId(t.id);
       refreshThreads();
     } catch (e) {
       report(e);
     }
   };
+
+  /** Open a thread from the sidebar or a link; find closes, as in a browser tab. */
+  const openThread = useCallback((id: string) => {
+    setFind(null);
+    setActiveId(id);
+  }, []);
+
+  const openFind = (query: string, messageId?: string) =>
+    setFind((f) => ({ query, messageId, nonce: (f?.nonce ?? 0) + 1 }));
+
+  // Keyboard shortcuts: Cmd on macOS, Ctrl elsewhere.
+  const keys = useRef({ newThread, openFind, active, showSettings });
+  keys.current = { newThread, openFind, active, showSettings };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!hasMod(e) || e.shiftKey) return;
+      const k = e.key.toLowerCase();
+      const { newThread, openFind, active, showSettings } = keys.current;
+      if (showSettings) return;
+      if (k === "n") {
+        e.preventDefault();
+        setShowSearch(false);
+        newThread();
+      } else if (k === "k") {
+        e.preventDefault();
+        setShowSearch((s) => !s);
+      } else if (k === "f" && active) {
+        e.preventDefault();
+        setShowSearch(false);
+        // Start from the selected text, as browsers do.
+        const sel = window.getSelection()?.toString().trim();
+        openFind(sel && !sel.includes("\n") ? sel : "");
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
 
   const deleteThread = async (id: string) => {
     try {
@@ -214,8 +259,9 @@ export default function App() {
         activeId={activeId}
         busy={new Set(Object.keys(live))}
         waiting={new Set(approvals.map((a) => a.thread_id))}
-        onSelect={setActiveId}
+        onSelect={openThread}
         onNew={newThread}
+        onSearch={() => setShowSearch(true)}
         onDelete={deleteThread}
         onRename={renameThread}
         onSettings={() => setShowSettings(true)}
@@ -244,7 +290,7 @@ export default function App() {
           thread={active}
           threads={threads}
           log={log}
-          onOpenThread={setActiveId}
+          onOpenThread={openThread}
           providers={providers}
           settings={settings}
           skills={skills}
@@ -255,8 +301,22 @@ export default function App() {
           onStop={() => active && api.stopGeneration(active.id).catch(report)}
           onModelChange={(p, m) => active && api.setThreadModel(active.id, p, m).then(updateActive).catch(report)}
           onSystemPrompt={(s) => active && api.setSystemPrompt(active.id, s).then(updateActive).catch(report)}
+          find={active ? find : null}
+          onCloseFind={() => setFind(null)}
         />
       </main>
+      {showSearch && (
+        <SearchPalette
+          threads={threads}
+          onClose={() => setShowSearch(false)}
+          onPick={(id, query, messageId) => {
+            setShowSearch(false);
+            setActiveId(id);
+            if (messageId && query) openFind(query, messageId);
+            else setFind(null);
+          }}
+        />
+      )}
       {showSettings && settings && (
         <SettingsDialog
           settings={settings}
