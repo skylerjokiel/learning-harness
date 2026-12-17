@@ -284,3 +284,7 @@ overwriting what is already there (`src-tauri/src/migrate.rs`).
 2. Register it in `ProviderRegistry::with_defaults()`.
 
 The UI lists providers and models from the core, so it needs no change.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
