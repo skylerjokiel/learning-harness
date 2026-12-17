@@ -210,6 +210,32 @@ export interface McpServerStatus {
   tools: McpToolInfo[];
 }
 
+/** A value the user fills in before adding an integration. */
+export interface IntegrationField {
+  key: string;
+  label: string;
+  placeholder?: string;
+  folder: boolean;
+  secret: boolean;
+  help?: string;
+}
+
+/** A built-in integration: a well-known MCP server, added with one click. */
+export interface Integration {
+  id: string;
+  title: string;
+  description: string;
+  /** The program it runs with (npx, uvx). */
+  requires?: string;
+  /** Whether that program is installed. */
+  available: boolean;
+  install_hint?: string;
+  homepage: string;
+  fields: IntegrationField[];
+  default_on: boolean;
+  template: McpServerConfig;
+}
+
 /** A tool call waiting for the user to allow it. */
 export interface ApprovalRequest {
   thread_id: string;
@@ -285,6 +311,8 @@ export interface Settings {
   max_wakeups_per_chain: number;
   /** MCP servers whose tools models may use. */
   mcp_servers?: McpServerConfig[];
+  /** Set once the default integrations were added. */
+  integrations_seeded?: boolean;
 }
 
 export const isAllowed = (s: Settings | null, model: string) =>

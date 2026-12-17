@@ -8,6 +8,7 @@
 //! [`crate::tools`]), and asks the user before running one unless the
 //! server's [`ApprovalMode`] says otherwise.
 
+pub mod catalog;
 pub mod client;
 mod transport;
 

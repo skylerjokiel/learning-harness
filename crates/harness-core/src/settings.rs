@@ -49,6 +49,10 @@ pub struct Settings {
     /// [`crate::tools::ToolSet`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<McpServerConfig>,
+    /// Set once the default integrations were added (see
+    /// [`crate::mcp::catalog::defaults`]), so removing them sticks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub integrations_seeded: bool,
 }
 
 fn yes() -> bool {
@@ -76,6 +80,7 @@ impl Default for Settings {
             thread_tools: true,
             max_wakeups_per_chain: DEFAULT_MAX_WAKEUPS,
             mcp_servers: Vec::new(),
+            integrations_seeded: false,
         }
     }
 }

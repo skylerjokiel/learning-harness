@@ -119,6 +119,7 @@ pub struct Harness {
     registry: ProviderRegistry,
     settings: RwLock<Settings>,
     settings_path: PathBuf,
+    data_dir: PathBuf,
     /// Serialises read-modify-write cycles on thread files.
     write_lock: AsyncMutex<()>,
     /// Turns in flight, by thread id.
@@ -154,6 +155,7 @@ impl Harness {
             registry,
             settings: RwLock::new(settings),
             settings_path,
+            data_dir,
             write_lock: AsyncMutex::new(()),
             running: Mutex::new(HashMap::new()),
             inbox: Mutex::new(HashMap::new()),
@@ -193,6 +195,39 @@ impl Harness {
     pub async fn mcp_status(&self, connect: bool) -> Vec<McpServerStatus> {
         let servers = self.settings.read().await.mcp_servers.clone();
         self.mcp.status(&servers, connect).await
+    }
+
+    /// The built-in integrations, with whether each one's program is
+    /// installed.
+    pub fn integrations(&self) -> Vec<mcp::catalog::Integration> {
+        mcp::catalog::catalog()
+    }
+
+    /// The server configuration for an integration and the user's values (a
+    /// folder, a token). Not saved: the caller adds it to the settings.
+    pub fn integration_config(
+        &self,
+        id: &str,
+        values: &HashMap<String, String>,
+    ) -> Result<McpServerConfig> {
+        mcp::catalog::config(id, values, &self.data_dir).map_err(Error::Mcp)
+    }
+
+    /// On the first run, add the integrations new installs start with. Does
+    /// nothing after that, so the user's removals stick. The app calls this
+    /// at start; tests and other embedders don't have to.
+    pub async fn seed_default_integrations(&self) -> Result<()> {
+        let mut settings = self.settings().await;
+        if settings.integrations_seeded {
+            return Ok(());
+        }
+        for c in mcp::catalog::defaults(&self.data_dir) {
+            if !settings.mcp_servers.iter().any(|s| s.name == c.name) {
+                settings.mcp_servers.push(c);
+            }
+        }
+        settings.integrations_seeded = true;
+        self.update_settings(settings).await.map(|_| ())
     }
 
     /// Drop a server's connection and connect again.

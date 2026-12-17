@@ -9,6 +9,7 @@ import type {
   ApprovalRequest,
   ChatEvent,
   InspectedRequest,
+  Integration,
   LogEntry,
   McpServerConfig,
   McpServerStatus,
@@ -37,6 +38,9 @@ export const api = {
   reconnectMcp: (name: string) => call<McpServerStatus[]>("reconnect_mcp", { name }),
   /** Connect to a server without saving it, list its tools, disconnect. */
   testMcpServer: (config: McpServerConfig) => call<McpServerStatus>("test_mcp_server", { config }),
+  listIntegrations: () => call<Integration[]>("list_integrations"),
+  integrationConfig: (id: string, values: Record<string, string>) =>
+    call<McpServerConfig>("integration_config", { id, values }),
   pendingApprovals: () => call<ApprovalRequest[]>("pending_approvals"),
   resolveApproval: (callId: string, decision: ApprovalDecision) =>
     call<void>("resolve_approval", { callId, decision }),

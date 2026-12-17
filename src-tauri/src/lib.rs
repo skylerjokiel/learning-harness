@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use harness_core::harness::ChatEvent;
 use harness_core::log::LogEntry;
+use harness_core::mcp::catalog::Integration;
 use harness_core::mcp::{McpServerConfig, McpServerStatus};
 use harness_core::provider::ProviderInfo;
 use harness_core::{
@@ -70,6 +71,20 @@ async fn test_mcp_server(
     config: McpServerConfig,
 ) -> CmdResult<McpServerStatus> {
     Ok(harness.test_mcp_server(config).await)
+}
+
+#[tauri::command]
+fn list_integrations(harness: HarnessState<'_>) -> Vec<Integration> {
+    harness.integrations()
+}
+
+#[tauri::command]
+fn integration_config(
+    harness: HarnessState<'_>,
+    id: String,
+    values: std::collections::HashMap<String, String>,
+) -> CmdResult<McpServerConfig> {
+    harness.integration_config(&id, &values).map_err(err)
 }
 
 #[tauri::command]
@@ -222,6 +237,8 @@ pub fn run() {
             // Start MCP servers now, so the first message doesn't wait for them.
             let warm = harness.clone();
             tauri::async_runtime::spawn(async move {
+                // First run: start with the integrations that need no setup.
+                let _ = warm.seed_default_integrations().await;
                 warm.mcp_status(true).await;
             });
             app.manage(harness);
@@ -235,6 +252,8 @@ pub fn run() {
             reconnect_mcp,
             test_mcp_server,
             pending_approvals,
+            list_integrations,
+            integration_config,
             resolve_approval,
             list_threads,
             get_thread,

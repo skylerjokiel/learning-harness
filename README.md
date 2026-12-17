@@ -204,6 +204,27 @@ Models get tools from two places: the harness's built-in tools
   tools. `target/debug/mock-mcp-server` (built with the crate) is a small
   notes server for tests and demos; `--legacy`, `--modern-only`, `--http
   ADDR` and `--sse` pick how it behaves.
+#### Built-in integrations
+
+Settings > Integrations offers a catalog of official MCP servers
+(`crates/harness-core/src/mcp/catalog.rs`) that need no account:
+
+| Integration | Runs | Default |
+| --- | --- | --- |
+| Time | `uvx mcp-server-time` | on, never asks |
+| Web fetch | `uvx mcp-server-fetch` | on, asks before each fetch |
+| Memory | `npx -y @modelcontextprotocol/server-memory` (file in the app's data folder) | on, asks unless read-only |
+| Files | `server-filesystem` on a folder you pick | one click |
+| Git | `uvx mcp-server-git` on a repository you pick | one click |
+| Sequential thinking | `server-sequential-thinking` | one click |
+| GitHub | GitHub's hosted server, with a personal access token | one click |
+
+On first launch the app adds Time, Web fetch and Memory (turned on only if
+`uvx`/`npx` are installed) and records that it did, so removing one sticks.
+Integrations need Node.js (`npx`) or uv (`uvx`); the picker shows an install
+hint when one is missing. Each added integration is an ordinary MCP server
+entry that you can edit.
+
 ### Inspector
 
 Click **Inspect** in a thread's header, or **Inspect** next to any reply.

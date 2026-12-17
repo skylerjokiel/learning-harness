@@ -11,6 +11,7 @@ import {
   parseCommand,
   type ApprovalDecision,
   type ApprovalRequest,
+  type Integration,
   type McpServerConfig,
   type McpServerStatus,
   type McpToolInfo,
@@ -64,7 +65,19 @@ let settings: Settings = {
   allowed_models: ["claude-haiku-5-5"],
   thread_tools: true,
   max_wakeups_per_chain: 5,
+  integrations_seeded: true,
   mcp_servers: [
+    { name: "time", enabled: true, transport: "stdio", command: "uvx", args: ["mcp-server-time"], approval: "allow_all" },
+    { name: "fetch", enabled: true, transport: "stdio", command: "uvx", args: ["mcp-server-fetch"], approval: "ask" },
+    {
+      name: "memory",
+      enabled: true,
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "@modelcontextprotocol/server-memory"],
+      env: { MEMORY_FILE_PATH: "~/Library/Application Support/dev.simpleharness.app/memory.jsonl" },
+      approval: "allow_read_only",
+    },
     {
       name: "notes",
       enabled: true,
@@ -87,6 +100,17 @@ let settings: Settings = {
 // ----- MCP servers (mock) ------------------------------------------------------
 
 const mcpTools: Record<string, McpToolInfo[]> = {
+  time: [
+    { name: "get_current_time", description: "Get current time in a specific timezone", read_only: true },
+    { name: "convert_time", description: "Convert time between timezones", read_only: true },
+  ],
+  fetch: [{ name: "fetch", description: "Fetches a URL from the internet and optionally extracts its contents as markdown.", read_only: true }],
+  memory: [
+    { name: "create_entities", description: "Create multiple new entities in the knowledge graph.", read_only: false },
+    { name: "add_observations", description: "Add new observations to existing entities.", read_only: false },
+    { name: "search_nodes", description: "Search for nodes in the knowledge graph.", read_only: true },
+    { name: "read_graph", description: "Read the entire knowledge graph.", read_only: true },
+  ],
   notes: [
     { name: "save_note", description: "Save a short note for later.", read_only: false },
     { name: "list_notes", description: "List the saved notes, oldest first.", read_only: true },
@@ -98,6 +122,27 @@ const mcpTools: Record<string, McpToolInfo[]> = {
   ],
 };
 const mcpConnected = new Set<string>();
+
+const stdioTemplate = (name: string, command: string, args: string[], approval: McpServerConfig["approval"]): McpServerConfig => ({
+  name,
+  enabled: true,
+  transport: "stdio",
+  command,
+  args,
+  approval,
+});
+const NODE_HINT = "Install Node.js (brew install node, or nodejs.org) to get npx.";
+const UV_HINT = "Install uv (brew install uv, or docs.astral.sh/uv) to get uvx.";
+const home = (id: string) => `https://github.com/modelcontextprotocol/servers/tree/main/src/${id}`;
+const integrations: Integration[] = [
+  { id: "time", title: "Time", description: "The current time in any time zone, and converting between zones.", requires: "uvx", available: true, install_hint: UV_HINT, homepage: home("time"), fields: [], default_on: true, template: stdioTemplate("time", "uvx", ["mcp-server-time"], "allow_all") },
+  { id: "fetch", title: "Web fetch", description: "Fetch a web page and read it as Markdown.", requires: "uvx", available: true, install_hint: UV_HINT, homepage: home("fetch"), fields: [], default_on: true, template: stdioTemplate("fetch", "uvx", ["mcp-server-fetch"], "ask") },
+  { id: "memory", title: "Memory", description: "A knowledge graph models can save facts to and recall across threads. Kept in the app's data folder.", requires: "npx", available: true, install_hint: NODE_HINT, homepage: home("memory"), fields: [], default_on: true, template: stdioTemplate("memory", "npx", ["-y", "@modelcontextprotocol/server-memory"], "allow_read_only") },
+  { id: "filesystem", title: "Files", description: "Read, write, search and move files in one folder you choose.", requires: "npx", available: true, install_hint: NODE_HINT, homepage: home("filesystem"), fields: [{ key: "folder", label: "Folder", placeholder: "~/Documents", folder: true, secret: false, help: "Models can read and change files only inside this folder." }], default_on: false, template: stdioTemplate("filesystem", "npx", ["-y", "@modelcontextprotocol/server-filesystem", "{folder}"], "allow_read_only") },
+  { id: "git", title: "Git", description: "Status, diffs, log, branches and commits in one git repository.", requires: "uvx", available: true, install_hint: UV_HINT, homepage: home("git"), fields: [{ key: "repository", label: "Repository", placeholder: "~/code/my-project", folder: true, secret: false, help: "A folder that is a git repository." }], default_on: false, template: stdioTemplate("git", "uvx", ["mcp-server-git", "--repository", "{repository}"], "allow_read_only") },
+  { id: "sequential-thinking", title: "Sequential thinking", description: "A scratchpad tool for working through a problem step by step, revising as it goes.", requires: "npx", available: false, install_hint: NODE_HINT, homepage: home("sequentialthinking"), fields: [], default_on: false, template: stdioTemplate("sequential-thinking", "npx", ["-y", "@modelcontextprotocol/server-sequential-thinking"], "allow_all") },
+  { id: "github", title: "GitHub", description: "Repositories, issues, pull requests and code search, through GitHub's hosted MCP server.", available: true, homepage: "https://github.com/github/github-mcp-server", fields: [{ key: "token", label: "Personal access token", placeholder: "github_pat_…", folder: false, secret: true, help: "A personal access token from github.com/settings/personal-access-tokens. Stored in plain text in Settings, like API keys." }], default_on: false, template: { name: "github", enabled: true, transport: "http", url: "https://api.githubcopilot.com/mcp/", headers: { Authorization: "Bearer {token}" }, approval: "allow_read_only" } },
+];
 const notes: string[] = ["Book the dentist", "Renew passport before March"];
 
 function mcpStatusOf(s: McpServerConfig): McpServerStatus {
@@ -869,6 +914,19 @@ export const mockBackend = {
           });
         mcpConnected.add(c.name);
         return r(mcpStatusOf({ ...c, enabled: true }));
+      }
+      case "list_integrations":
+        return r(integrations);
+      case "integration_config": {
+        const i = integrations.find((x) => x.id === args.id);
+        if (!i) throw `MCP: there is no integration named ${args.id}`;
+        const vals = args.values as Record<string, string>;
+        for (const f of i.fields) if (!vals[f.key]?.trim()) throw `MCP: ${i.title} needs a value for ${f.label}`;
+        const sub = (x: string) => x.replace(/\{(\w+)\}/g, (_, k) => vals[k]?.trim() ?? "");
+        const t = structuredClone(i.template);
+        if (t.transport === "stdio") t.args = t.args?.map(sub);
+        else t.headers = Object.fromEntries(Object.entries(t.headers ?? {}).map(([k, v]) => [k, sub(v)]));
+        return r(t);
       }
       case "pending_approvals":
         return r([...approvalWaiters.values()].map((w) => w.request));

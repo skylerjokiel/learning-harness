@@ -285,6 +285,13 @@ fn search_path() -> std::ffi::OsString {
     std::env::join_paths(search_dirs()).unwrap_or_default()
 }
 
+/// Whether a program can be started: an existing path, or a bare name found
+/// on [`search_dirs`].
+pub(crate) fn program_exists(command: &str) -> bool {
+    resolve_command(command).is_file()
+        || (cfg!(windows) && std::path::Path::new(command).components().count() == 1)
+}
+
 /// `command` as given, or found on [`search_dirs`] when it is a bare name.
 fn resolve_command(command: &str) -> std::path::PathBuf {
     let path = std::path::Path::new(command);

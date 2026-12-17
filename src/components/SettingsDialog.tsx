@@ -3,6 +3,7 @@ import { api } from "../api";
 import {
   isAllowed,
   type ApprovalMode,
+  type Integration,
   type McpServerConfig,
   type McpServerStatus,
   type ProviderStatus,
@@ -452,9 +453,11 @@ function McpSection({
   const [draft, setDraft] = useState<McpDraft | null>(null);
   const [tested, setTested] = useState<McpServerStatus | null>(null);
   const [testing, setTesting] = useState(false);
+  const [integrations, setIntegrations] = useState<Integration[]>([]);
 
   useEffect(() => {
     api.mcpStatus(false).then(setStatus).catch(onError);
+    api.listIntegrations().then(setIntegrations).catch(onError);
   }, [onError]);
 
   const connectAll = async () => {
@@ -510,12 +513,18 @@ function McpSection({
 
   return (
     <fieldset>
-      <legend>MCP servers</legend>
+      <legend>Integrations</legend>
       <p className="muted small">
-        MCP servers give models more tools: a program the app starts (stdio) or a server at a URL (Streamable HTTP). A
-        thread gets the tools of the servers turned on when it starts; models see them as{" "}
-        <code>mcp__server__tool</code>.
+        Integrations are MCP servers: they give models more tools. Add one below, or any other MCP server as a program
+        the app starts (stdio) or a URL (Streamable HTTP). A thread gets the tools of the integrations turned on when it
+        starts; models see them as <code>mcp__server__tool</code>.
       </p>
+      <IntegrationPicker
+        integrations={integrations}
+        servers={servers}
+        onAdd={(c) => onChange([...servers, c])}
+      />
+      <div className="mcp-subhead">Your integrations</div>
       <div className="skills-list">
         {servers.length === 0 && <p className="muted small">No servers yet.</p>}
         {servers.map((s) => {
@@ -676,7 +685,7 @@ function McpSection({
               setDraft({ original: null, name: "", kind: "stdio", command: "", args: "", env: "", url: "", headers: "", approval: "ask" })
             }
           >
-            Add server
+            Add custom server
           </button>
           {servers.some((s) => s.enabled) && (
             <button className="ghost" onClick={connectAll} disabled={connecting || unsaved}>
@@ -693,5 +702,88 @@ function McpSection({
         values are stored in plain text, like API keys.
       </p>
     </fieldset>
+  );
+}
+
+/** The built-in integrations: one click to add, after a folder or token if one is needed. */
+function IntegrationPicker({
+  integrations,
+  servers,
+  onAdd,
+}: {
+  integrations: Integration[];
+  servers: McpServerConfig[];
+  onAdd: (c: McpServerConfig) => void;
+}) {
+  const [open, setOpen] = useState<string | null>(null);
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [problem, setProblem] = useState<string | null>(null);
+
+  const add = async (i: Integration) => {
+    try {
+      onAdd(await api.integrationConfig(i.id, values));
+      setOpen(null);
+      setValues({});
+      setProblem(null);
+    } catch (e) {
+      setProblem(String(e));
+    }
+  };
+
+  return (
+    <div className="integrations">
+      {integrations.map((i) => {
+        const added = servers.some((s) => s.name === i.id);
+        const editing = open === i.id;
+        return (
+          <div key={i.id} className={`integration ${added ? "added" : ""} ${editing ? "editing" : ""}`}>
+            <div className="integration-head">
+              <strong>{i.title}</strong>
+              {i.requires && <span className="badge">{i.requires}</span>}
+              {added ? (
+                <span className="integration-added">Added</span>
+              ) : (
+                <button
+                  className="ghost"
+                  onClick={() => {
+                    setProblem(null);
+                    setValues({});
+                    if (i.fields.length) setOpen(editing ? null : i.id);
+                    else add(i);
+                  }}
+                >
+                  {editing ? "Cancel" : "Add"}
+                </button>
+              )}
+            </div>
+            <div className="integration-desc">{i.description}</div>
+            {!i.available && i.install_hint && <div className="integration-warn">{i.install_hint}</div>}
+            {editing && (
+              <div className="integration-form">
+                {i.fields.map((f) => (
+                  <label key={f.key}>
+                    {f.label}
+                    <input
+                      type={f.secret ? "password" : "text"}
+                      autoComplete="off"
+                      placeholder={f.placeholder}
+                      value={values[f.key] ?? ""}
+                      onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))}
+                    />
+                    {f.help && <span className="muted small">{f.help}</span>}
+                  </label>
+                ))}
+                {problem && <p className="small error-text">{problem}</p>}
+                <div className="row end">
+                  <button className="primary" onClick={() => add(i)}>
+                    Add {i.title}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
   );
 }
