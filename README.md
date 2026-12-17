@@ -2,8 +2,9 @@
 
 A small desktop chat app for learning how AI harnesses work. The core is
 Rust, the shell is [Tauri 2](https://v2.tauri.app), and the UI is React.
-It talks to Claude today and is built so other providers (Codex, local
-models, ...) can be added without touching the rest of the app.
+It talks to Claude, OpenAI's GPT models and Google's Gemini, and a thread
+can switch between them mid-conversation. Other providers (local models,
+...) can be added without touching the rest of the app.
 
 ![An orchestrator thread that started two sub-threads; their results come back as one-line summaries](docs/screenshots/readme/chat-subthreads.png)
 
@@ -54,7 +55,9 @@ for your OS (on Ubuntu: `libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev`).
 
 ```bash
 npm install
-export ANTHROPIC_API_KEY=sk-ant-...   # or paste a key in the app's Settings
+export ANTHROPIC_API_KEY=sk-ant-...   # or paste keys in the app's Settings
+export OPENAI_API_KEY=sk-...          # optional: GPT models
+export GEMINI_API_KEY=...             # optional: Gemini models (GOOGLE_API_KEY works too)
 npm run tauri dev
 ```
 
@@ -291,6 +294,50 @@ inspector existed show their tokens and content but no timings.
   failed reply.
 - API key from Settings, else `ANTHROPIC_API_KEY`. Base URL from Settings,
   else `ANTHROPIC_BASE_URL`, else `https://api.anthropic.com`.
+
+### OpenAI request settings
+
+- Responses API, `POST /v1/responses`, streamed. Models: GPT-6.3 Astra,
+  GPT-6.2 Sol and GPT-6 Luna (the cheap one to allow for testing).
+- Stateless: `store: false`, with the whole history sent every call, as for
+  Claude. Reasoning comes back as an encrypted `reasoning` item
+  (`include: ["reasoning.encrypted_content"]`) that is replayed unchanged on
+  later calls, so the model keeps its train of thought.
+- `reasoning: {effort: "medium", summary: "auto"}`: the summary streams as
+  the reply's thought process. `max_output_tokens: 64000`.
+- Tools are `function` tools with `strict: false` (MCP tool schemas rarely
+  meet strict mode's rules). A call is a `function_call` item; its result goes
+  back as a `function_call_output` item.
+- API key from Settings, else `OPENAI_API_KEY`. Base URL from Settings, else
+  `OPENAI_BASE_URL` (with or without `/v1`), else `https://api.openai.com`.
+
+### Gemini request settings
+
+- `POST /v1beta/models/{model}:streamGenerateContent?alt=sse`. Models: Gemini
+  4 Argon, Gemini 3.8 Flash and Gemini 3.5 Flash-Lite (the cheap one).
+- `generationConfig.thinkingConfig: {includeThoughts: true}`: the model picks
+  how much to think and streams thought summaries (parts with
+  `thought: true`). `maxOutputTokens: 65536`.
+- A `thoughtSignature` (encrypted reasoning) rides on whichever part it came
+  with and is sent back on that same part; Gemini refuses a tool-calling turn
+  without it. Tool calls from another provider get Google's documented
+  placeholder signature.
+- Tools are `functionDeclarations` with `parametersJsonSchema` (full JSON
+  Schema). Results go back as `functionResponse` parts.
+- API key from Settings, else `GEMINI_API_KEY`, else `GOOGLE_API_KEY`. Base
+  URL from Settings, else `GEMINI_BASE_URL`, else
+  `https://generativelanguage.googleapis.com`.
+
+### Switching providers in a thread
+
+Each reply keeps its provider's raw form. Sent back to the same provider, it
+is replayed exactly (Claude's thinking signatures, OpenAI's encrypted
+reasoning, Gemini's thought signatures). Sent to a different provider, it is
+rebuilt from the neutral parts: text, tool calls and tool results carry over,
+reasoning does not.
+
+Prices shown in Settings and the Inspector are list prices per million
+tokens, for estimates only.
 
 Keys entered in Settings are stored in plain text in the app's data folder
 (`settings.json`). Using the environment variable avoids that.

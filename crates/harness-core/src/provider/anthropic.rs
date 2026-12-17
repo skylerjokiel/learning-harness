@@ -13,10 +13,11 @@ use serde_json::{json, Map, Value};
 
 use super::sse::{SseEvent, SseParser};
 use super::{
-    ChatRequest, Completion, EventStream, ModelInfo, Pricing, Provider, ProviderInfo, StreamEvent,
+    api_error, ChatRequest, Completion, EventStream, ModelInfo, Pricing, Provider, ProviderInfo,
+    StreamEvent,
 };
 use crate::settings::ProviderSettings;
-use crate::thread::{InboundKind, Message, Part, ProviderRaw, Role, ThreadRef, Usage};
+use crate::thread::{Message, Part, ProviderRaw, Role, Usage};
 use crate::{Error, Result};
 
 pub const PROVIDER_ID: &str = "anthropic";
@@ -96,30 +97,11 @@ impl AnthropicProvider {
     }
 
     fn api_key(settings: &ProviderSettings) -> Option<String> {
-        settings
-            .api_key
-            .clone()
-            .filter(|k| !k.trim().is_empty())
-            .or_else(|| {
-                std::env::var(API_KEY_ENV)
-                    .ok()
-                    .filter(|k| !k.trim().is_empty())
-            })
+        super::api_key(settings, &[API_KEY_ENV])
     }
 
     fn base_url(settings: &ProviderSettings) -> String {
-        settings
-            .base_url
-            .clone()
-            .filter(|u| !u.trim().is_empty())
-            .or_else(|| {
-                std::env::var(BASE_URL_ENV)
-                    .ok()
-                    .filter(|u| !u.trim().is_empty())
-            })
-            .unwrap_or_else(|| DEFAULT_BASE_URL.to_string())
-            .trim_end_matches('/')
-            .to_string()
+        super::base_url(settings, BASE_URL_ENV, DEFAULT_BASE_URL)
     }
 }
 
@@ -153,15 +135,14 @@ impl Provider for AnthropicProvider {
                 })
                 .collect(),
             api_key_env: Some(API_KEY_ENV.into()),
+            default_base_url: DEFAULT_BASE_URL.into(),
         }
     }
 
     fn check_configured(&self, settings: &ProviderSettings) -> Option<String> {
         match Self::api_key(settings) {
             Some(_) => None,
-            None => Some(format!(
-                "no API key: add one in Settings or set the {API_KEY_ENV} environment variable"
-            )),
+            None => Some(super::missing_key(API_KEY_ENV)),
         }
     }
 
@@ -247,20 +228,6 @@ fn betas(fallbacks: bool) -> String {
     } else {
         THINKING_BINDING_BETA.to_string()
     }
-}
-
-fn api_error(status: u16, body: &str) -> Error {
-    let message = serde_json::from_str::<Value>(body)
-        .ok()
-        .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
-        .unwrap_or_else(|| {
-            if body.is_empty() {
-                "no response body".into()
-            } else {
-                body.to_string()
-            }
-        });
-    Error::Api { status, message }
 }
 
 /// Build the Messages API request body.
@@ -368,11 +335,7 @@ fn message_content(msg: &Message) -> Vec<Value> {
     for p in &msg.parts {
         match p {
             Part::Text { text } if !text.is_empty() => {
-                let text = match &msg.from_thread {
-                    Some(from) => inbound_text(from, text),
-                    None => text.clone(),
-                };
-                out.push(json!({ "type": "text", "text": text }));
+                out.push(json!({ "type": "text", "text": super::user_text(msg, text) }));
             }
             Part::ToolCall { id, name, input } => out.push(json!({
                 "type": "tool_use",
@@ -386,28 +349,7 @@ fn message_content(msg: &Message) -> Vec<Value> {
     out
 }
 
-/// How a message from another thread reads to the model.
-pub fn inbound_text(from: &ThreadRef, text: &str) -> String {
-    let (title, id) = (&from.title, &from.id);
-    let header = match from.kind {
-        InboundKind::Message => format!(
-            "[Message from the primary thread \"{title}\" (thread_id {id}). It was not \
-             written by your user. To answer, call send_to_primary with that thread_id.]"
-        ),
-        InboundKind::Task => format!(
-            "[Task from your primary thread \"{title}\". You are a sub-thread: do the task \
-             and end with the result. Your final reply goes back to the primary \
-             automatically. Use post_to_log to share progress with the other sub-threads, \
-             read_log to see theirs, and ask_primary if you need anything from outside \
-             this family.]"
-        ),
-        InboundKind::SubthreadResult => {
-            format!("[Your sub-thread \"{title}\" (thread_id {id}) finished a turn. Its reply:]")
-        }
-        InboundKind::Ask => format!("[Your sub-thread \"{title}\" (thread_id {id}) asks:]"),
-    };
-    format!("{header}\n\n{text}")
-}
+pub use super::inbound_text;
 
 /// Prepare stored assistant blocks for sending back. After a mid-output
 /// fallback, blocks before the last `fallback` marker other than text must be
@@ -640,6 +582,7 @@ fn append(block: &mut Value, field: &str, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::thread::{InboundKind, ThreadRef};
 
     fn ev(data: Value) -> SseEvent {
         SseEvent {

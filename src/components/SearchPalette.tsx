@@ -65,7 +65,7 @@ export function SearchPalette({ threads, onPick, onClose }: Props) {
             role: h.role,
             snippet: h.message_id ? h.snippet : undefined,
             messageId: h.message_id,
-            who: h.message_role === "user" ? "You" : h.message_role === "assistant" ? "Claude" : undefined,
+            who: h.message_role === "user" ? "You" : h.message_role === "assistant" ? "Model" : undefined,
           }))
         : threads.slice(0, 8).map((t) => ({ threadId: t.id, title: t.title, role: t.role })),
     [hits, threads],

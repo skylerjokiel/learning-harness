@@ -105,10 +105,20 @@ impl RequestShape {
         }
         if let Some(body) = body {
             shape.body_bytes = serde_json::to_vec(body).ok().map(|b| b.len());
-            shape.max_tokens = body["max_tokens"].as_u64();
-            if !body["thinking"].is_null() {
-                shape.thinking = Some(body["thinking"].clone());
-            }
+            // Claude, OpenAI and Gemini each spell these differently.
+            let gen = &body["generationConfig"];
+            shape.max_tokens = body["max_tokens"]
+                .as_u64()
+                .or_else(|| body["max_output_tokens"].as_u64())
+                .or_else(|| gen["maxOutputTokens"].as_u64());
+            shape.thinking = [
+                &body["thinking"],
+                &body["reasoning"],
+                &gen["thinkingConfig"],
+            ]
+            .into_iter()
+            .find(|v| !v.is_null())
+            .cloned();
         }
         shape
     }

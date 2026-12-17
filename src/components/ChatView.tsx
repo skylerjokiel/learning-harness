@@ -110,7 +110,7 @@ export function ChatView({
       <div className="chat empty">
         <div className="welcome">
           <h1>Learning Harness</h1>
-          <p className="muted">Start a thread to chat with Claude.</p>
+          <p className="muted">Start a thread to chat with Claude, GPT or Gemini.</p>
         </div>
         <Composer busy={false} skills={skills} onSend={onSend} onStop={onStop} />
       </div>
@@ -225,7 +225,7 @@ export function ChatView({
           <div className="system-editor">
             <textarea
               rows={4}
-              placeholder="Instructions Claude should follow for this whole thread…"
+              placeholder="Instructions the model should follow for this whole thread…"
               value={systemDraft}
               onChange={(e) => setSystemDraft(e.target.value)}
             />

@@ -5,11 +5,18 @@
 //! lives behind the [`Provider`] trait, so the rest of the harness never sees
 //! an Anthropic or OpenAI type.
 //!
-//! To add a provider (Codex, a local model, ...):
+//! Built in: Claude ([`anthropic`], Messages API), OpenAI ([`openai`],
+//! Responses API) and Gemini ([`gemini`], `generateContent`). All three talk
+//! raw HTTP and parse the Server-Sent Events stream themselves, so the wire
+//! format of each is right there to read.
+//!
+//! To add a provider (a local model, ...):
 //! 1. create a module next to [`anthropic`] implementing [`Provider`];
 //! 2. register it in [`ProviderRegistry::with_defaults`].
 
 pub mod anthropic;
+pub mod gemini;
+pub mod openai;
 pub mod sse;
 
 use std::collections::BTreeMap;
@@ -21,7 +28,7 @@ use futures::Stream;
 use serde::{Deserialize, Serialize};
 
 use crate::settings::ProviderSettings;
-use crate::thread::{Message, Part, ProviderRaw, Usage};
+use crate::thread::{InboundKind, Message, Part, ProviderRaw, ThreadRef, Usage};
 use crate::{Error, Result};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -57,6 +64,8 @@ pub struct ProviderInfo {
     pub models: Vec<ModelInfo>,
     /// Name of the environment variable the provider reads its key from, if any.
     pub api_key_env: Option<String>,
+    /// Endpoint used when the settings don't override it.
+    pub default_base_url: String,
 }
 
 /// A tool the model may call. The harness runs it and sends the result back.
@@ -166,6 +175,8 @@ impl ProviderRegistry {
     pub fn with_defaults() -> Self {
         let mut r = Self::new();
         r.register(Arc::new(anthropic::AnthropicProvider::new()));
+        r.register(Arc::new(openai::OpenAiProvider::new()));
+        r.register(Arc::new(gemini::GeminiProvider::new()));
         r
     }
 
@@ -183,4 +194,79 @@ impl ProviderRegistry {
     pub fn infos(&self) -> Vec<ProviderInfo> {
         self.providers.values().map(|p| p.info()).collect()
     }
+}
+
+// ----- helpers the providers share ---------------------------------------------
+
+fn non_empty(s: Option<String>) -> Option<String> {
+    s.filter(|v| !v.trim().is_empty())
+}
+
+/// The API key from the settings, else from the first of `envs` that is set.
+pub(crate) fn api_key(settings: &ProviderSettings, envs: &[&str]) -> Option<String> {
+    non_empty(settings.api_key.clone())
+        .or_else(|| envs.iter().find_map(|e| non_empty(std::env::var(e).ok())))
+}
+
+/// The endpoint from the settings, else from `env`, else `default`, without
+/// a trailing slash.
+pub(crate) fn base_url(settings: &ProviderSettings, env: &str, default: &str) -> String {
+    non_empty(settings.base_url.clone())
+        .or_else(|| non_empty(std::env::var(env).ok()))
+        .unwrap_or_else(|| default.to_string())
+        .trim_end_matches('/')
+        .to_string()
+}
+
+/// The "not configured" reason for a provider with no key.
+pub(crate) fn missing_key(env: &str) -> String {
+    format!("no API key: add one in Settings or set the {env} environment variable")
+}
+
+/// An HTTP error response as an [`Error::Api`]. All three APIs put a readable
+/// message at `error.message`.
+pub(crate) fn api_error(status: u16, body: &str) -> Error {
+    let message = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
+        .unwrap_or_else(|| {
+            if body.is_empty() {
+                "no response body".into()
+            } else {
+                body.to_string()
+            }
+        });
+    Error::Api { status, message }
+}
+
+/// The text of a user-role message as a model should read it: a message from
+/// another thread gets a header saying where it came from.
+pub(crate) fn user_text(msg: &Message, text: &str) -> String {
+    match &msg.from_thread {
+        Some(from) => inbound_text(from, text),
+        None => text.to_string(),
+    }
+}
+
+/// How a message from another thread reads to the model.
+pub fn inbound_text(from: &ThreadRef, text: &str) -> String {
+    let (title, id) = (&from.title, &from.id);
+    let header = match from.kind {
+        InboundKind::Message => format!(
+            "[Message from the primary thread \"{title}\" (thread_id {id}). It was not \
+             written by your user. To answer, call send_to_primary with that thread_id.]"
+        ),
+        InboundKind::Task => format!(
+            "[Task from your primary thread \"{title}\". You are a sub-thread: do the task \
+             and end with the result. Your final reply goes back to the primary \
+             automatically. Use post_to_log to share progress with the other sub-threads, \
+             read_log to see theirs, and ask_primary if you need anything from outside \
+             this family.]"
+        ),
+        InboundKind::SubthreadResult => {
+            format!("[Your sub-thread \"{title}\" (thread_id {id}) finished a turn. Its reply:]")
+        }
+        InboundKind::Ask => format!("[Your sub-thread \"{title}\" (thread_id {id}) asks:]"),
+    };
+    format!("{header}\n\n{text}")
 }

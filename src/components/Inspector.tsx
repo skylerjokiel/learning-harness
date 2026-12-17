@@ -523,16 +523,42 @@ const STOP_REASONS: Record<string, string> = {
   refusal: "The model declined the request.",
   pause_turn: "The model paused a long turn; the harness would resume it.",
   stop_sequence: "The reply reached a stop sequence.",
+  // OpenAI (Responses API status) and Gemini (finishReason) spellings.
+  completed: "The model finished its answer. The turn is over.",
+  stop: "The model finished its answer. The turn is over.",
+  max_output_tokens: "The reply hit the output limit and was cut off.",
 };
 
 function stopLabel(r?: string) {
   if (!r) return "no stop reason";
-  return { end_turn: "finished", tool_use: "asked for tools", max_tokens: "hit max tokens", refusal: "refused" }[r] ?? r;
+  return (
+    {
+      end_turn: "finished",
+      completed: "finished",
+      stop: "finished",
+      tool_use: "asked for tools",
+      max_tokens: "hit max tokens",
+      max_output_tokens: "hit max tokens",
+      refusal: "refused",
+    }[r] ?? r
+  );
 }
 
-/** `{type: "adaptive", display: "summarized", ...}` as "adaptive, summarized". */
+/**
+ * Reasoning settings in a few words. Each provider spells them its own way:
+ * Claude `{type: "adaptive", display: "summarized"}` → "adaptive, summarized";
+ * OpenAI `{effort: "medium", summary: "auto"}` → "effort medium, summary auto";
+ * Gemini `{includeThoughts: true}` → "thought summaries on".
+ */
 function thinkingLabel(t: Record<string, unknown>) {
-  return [t.type, t.display].filter((v) => typeof v === "string").join(", ") || JSON.stringify(t);
+  if (typeof t.type === "string") return [t.type, t.display].filter((v) => typeof v === "string").join(", ");
+  const bits: string[] = [];
+  if (typeof t.effort === "string") bits.push(`effort ${t.effort}`);
+  if (typeof t.summary === "string") bits.push(`summary ${t.summary}`);
+  if (typeof t.thinkingLevel === "string") bits.push(`level ${t.thinkingLevel}`);
+  if (typeof t.thinkingBudget === "number") bits.push(`budget ${t.thinkingBudget}`);
+  if (t.includeThoughts === true) bits.push("thought summaries on");
+  return bits.join(", ") || JSON.stringify(t);
 }
 
 function plural(n: number, one: string, many = `${one}s`) {

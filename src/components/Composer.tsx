@@ -113,7 +113,7 @@ export function Composer({ busy, skills, onSend, onStop }: Props) {
           ref={ref}
           autoFocus
           rows={Math.min(8, Math.max(1, text.split("\n").length))}
-          placeholder="Message Claude…  (Enter to send, Shift+Enter for a new line, / for skills)"
+          placeholder="Message the model…  (Enter to send, Shift+Enter for a new line, / for skills)"
           value={text}
           aria-autocomplete="list"
           aria-expanded={menuOpen}
