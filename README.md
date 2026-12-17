@@ -5,6 +5,25 @@ Rust, the shell is [Tauri 2](https://v2.tauri.app), and the UI is React.
 It talks to Claude today and is built so other providers (Codex, local
 models, ...) can be added without touching the rest of the app.
 
+![An orchestrator thread that started two sub-threads; their results come back as one-line summaries](docs/screenshots/readme/chat-subthreads.png)
+
+## A tool for learning how a harness works
+
+The app shows its own workings, so you can watch what a harness does on
+every turn instead of guessing.
+
+| | |
+|---|---|
+| ![Inspector, Thread view: calls, tokens, cost, context window and timing](docs/screenshots/readme/inspector-thread.png) | ![Inspector, Request view: a plain-language account of one model call](docs/screenshots/readme/inspector-request.png) |
+| **Thread view.** Every model call in the thread: tokens in and out, estimated cost, how full the context window got, and where the time went. | **Request view.** One call taken apart: what happened, timing, tokens by kind and what the request held. |
+| ![Inspector: the exact HTTP request the core sent, API key hidden](docs/screenshots/readme/inspector-http.png) | ![Inspector, Between threads: the family log of what threads said to each other](docs/screenshots/readme/inspector-between-threads.png) |
+| **The exact HTTP request**, rebuilt by the core byte for byte (API key hidden), next to the stop reason and raw response blocks. | **Between threads.** The shared log where an orchestrator and its sub-threads report to each other. |
+| ![A tool call from an MCP server waiting for approval](docs/screenshots/readme/mcp-approval.png) | ![Typing / opens the skills menu](docs/screenshots/readme/skills-menu.png) |
+| **Tool calls you approve.** MCP tools pause the turn until you allow, always allow or deny them. | **Skills.** Type `/` to run a saved set of instructions. |
+
+The screenshots come from the browser mock (`npm run dev`), so the replies
+are canned. `node scripts/readme-screenshots.cjs` regenerates them.
+
 ## Features
 
 - Chat with Claude, with replies streamed token by token
@@ -165,6 +184,8 @@ skill with the same name replaces a built-in.
   retries once.
 - **Manage them** in Settings: list, edit, customize a built-in, delete.
 
+![Settings: default model, allowed models, thread tools and skills](docs/screenshots/readme/settings.png)
+
 ### Tools and MCP servers
 
 Models get tools from two places: the harness's built-in tools
@@ -196,6 +217,8 @@ Models get tools from two places: the harness's built-in tools
   needs approval the turn pauses and the thread shows a card: *Allow once*,
   *Always allow* (saved for that tool) or *Deny* (the model is told the user
   declined). Stopping the turn denies it.
+
+  ![A finished MCP tool call and the reply that used it](docs/screenshots/readme/mcp-tool-call.png)
 - **Not supported yet:** sign-in (OAuth) for remote servers (a token can go
   in a header), resources and prompts, and servers asking the client for
   input (elicitation, sampling).
@@ -228,6 +251,8 @@ entry that you can edit.
 ### Inspector
 
 Click **Inspect** in a thread's header, or **Inspect** next to any reply.
+
+![Inspector: where the time went, each turn with its calls, and the tools used](docs/screenshots/readme/inspector-thread-timeline.png)
 
 - **Thread** sums up every model call: calls and turns, tool calls, tokens in
   and out (with how much came from the prompt cache), model time, an estimated
