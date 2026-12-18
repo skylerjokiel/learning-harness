@@ -6,6 +6,7 @@
 // that thread a message.
 
 import createSkillMd from "../crates/harness-core/skills/create-skill/SKILL.md?raw";
+import goalMd from "../crates/harness-core/skills/goal/SKILL.md?raw";
 import {
   isAllowed,
   parseCommand,
@@ -30,6 +31,9 @@ import {
   type ProviderStatus,
   type Settings,
   type Thread,
+  type Goal,
+  type GoalNote,
+  type PlanStep,
 } from "./types";
 
 /** Same figures as MODELS in crates/harness-core/src/provider/anthropic.rs. */
@@ -68,6 +72,7 @@ let settings: Settings = {
   inspect_tools: true,
   max_wakeups_per_chain: 5,
   integrations_seeded: true,
+  goal: { max_turns: 20, evaluator_model: "claude-haiku-5-5", max_wakeups_per_turn: 16 },
   mcp_servers: [
     { name: "time", enabled: true, transport: "stdio", command: "uvx", args: ["mcp-server-time"], approval: "allow_all" },
     { name: "fetch", enabled: true, transport: "stdio", command: "uvx", args: ["mcp-server-fetch"], approval: "ask" },
@@ -175,6 +180,7 @@ const BUILTIN_DESCRIPTIONS: Record<string, string> = {
   set_status: "Set the one-line status other threads see for this thread.",
   load_skill: "Load a skill: a saved set of instructions for a kind of task.",
   save_skill: "Create or replace a skill, which the user can then run by typing /name.",
+  update_goal_plan: "Record the plan for this thread's goal (set by the user with /goal), replacing the previous one.",
   inspect_threads: "Inspect the harness's run data: every thread with its turns, calls, tokens, cost and time.",
   inspect_thread: "Inspect one thread's run data: totals, then its model calls one by one.",
   inspect_call: "Inspect one model call in full: prompt, tools, reasoning, reply and tool calls.",
@@ -196,6 +202,7 @@ function toolSetFor(thread: Thread): ToolSet {
       : []),
     "load_skill",
     "save_skill",
+    ...(thread.parent_id ? [] : ["update_goal_plan"]),
     ...inspectNames(thread),
   ].map((name) => ({ name, description: BUILTIN_DESCRIPTIONS[name] ?? name, input_schema: { type: "object" } }));
   const set: ToolSet = { tools: builtin, mcp: [] };
@@ -301,7 +308,7 @@ function parseSkillMd(name: string, md: string, builtin: boolean): Skill {
   return { name, description: desc.replace(/^"|"$/g, ""), builtin, instructions: (m ? m[2] : md).trim() };
 }
 
-const builtinSkills: Skill[] = [parseSkillMd("create-skill", createSkillMd, true)];
+const builtinSkills: Skill[] = [parseSkillMd("create-skill", createSkillMd, true), parseSkillMd("goal", goalMd, true)];
 /** User skills, by name. Seeded with one so the slash menu has something to show. */
 const userSkills = new Map<string, Skill>([
   [
@@ -676,6 +683,7 @@ function endTurn(thread: Thread, last: Message, chain: string, byUser: boolean) 
   const pending = inbox.get(thread.id);
   inbox.delete(thread.id);
   if (pending?.length) deliver(thread, pending);
+  afterGoalTurn(thread, last);
 }
 
 /** Like the core's deliver(): append and wake the thread if the chain allows, or queue if busy. */
@@ -691,8 +699,11 @@ function deliver(target: Thread, messages: Message[]): string {
   }
   touch(target);
   const used = chains.get(chain) ?? 0;
-  if (used >= settings.max_wakeups_per_chain)
-    return `It was not woken: this chain of automatic turns used its limit of ${settings.max_wakeups_per_chain} wake-ups. It will see the message the next time the user writes there.`;
+  // A goal's chains get their own, larger allowance.
+  const owner = target.parent_id ? threads.get(target.parent_id) : target;
+  const max = owner?.goal?.status === "active" ? (settings.goal?.max_wakeups_per_turn ?? 16) : settings.max_wakeups_per_chain;
+  if (used >= max)
+    return `It was not woken: this chain of automatic turns used its limit of ${max} wake-ups. It will see the message the next time the user writes there.`;
   chains.set(chain, used + 1);
   running.set(target.id, () => {});
   setTimeout(() => mockTurn(target, chain, false), 150);
@@ -932,6 +943,7 @@ function runTool(thread: Thread, chain: string, call: Call): string {
         messages: [],
       };
       threads.set(sub.id, sub);
+      roundSpawns.set(thread.id, [...(roundSpawns.get(thread.id) ?? []), sub.id]);
       log(thread.id, thread, "spawned", `Started ${roleOf(sub)} "${sub.title}": ${i.task}`);
       const status = deliver(sub, [inbound(thread, "task", chain, i.task)]);
       return `Started ${roleOf(sub)} "${sub.title}" (thread_id ${sub.id}). ${status}`;
@@ -941,6 +953,17 @@ function runTool(thread: Thread, chain: string, call: Call): string {
     case "save_skill": {
       const s = saveSkill(i.name, i.description, i.instructions);
       return `Saved the skill /${s.name}. The user can run it by typing /${s.name} at the start of a message.`;
+    }
+    case "update_goal_plan": {
+      if (!thread.goal) return "No goal is set in this thread. The user sets one with /goal.";
+      const spawned = roundSpawns.get(thread.id) ?? [];
+      thread.goal.plan = (call.input.steps as PlanStep[]).map((st) => ({
+        ...st,
+        thread_id: st.thread_id?.startsWith("#") ? spawned[Number(st.thread_id.slice(1)) - 1] : st.thread_id,
+      }));
+      emitGoal(thread);
+      const done = thread.goal.plan.filter((x) => x.status === "done").length;
+      return `Plan saved: ${done} of ${thread.goal.plan.length} steps done.`;
     }
     case "send_to_primary": {
       const target = get(i.thread_id);
@@ -953,6 +976,7 @@ function runTool(thread: Thread, chain: string, call: Call): string {
 
 /** One tool round: a reply that makes `calls`, their results, then a closing reply. */
 function toolRound(thread: Thread, chain: string, byUser: boolean, calls: Call[], thinking: string, closing: string) {
+  roundSpawns.delete(thread.id);
   const parts: Part[] = calls.map((c) => ({ type: "tool_call", id: `toolu_${uid().slice(0, 8)}`, ...c }));
   streamReply(thread, thinking, "", parts, (msg, stopped) => {
     if (stopped) return endTurn(thread, msg, chain, byUser);
@@ -988,6 +1012,8 @@ function mockTurn(thread: Thread, chain: string, byUser: boolean) {
   const done = (thinking: string, reply: string) =>
     streamReply(thread, thinking, reply, [], (msg) => endTurn(thread, msg, chain, byUser));
 
+  const goalReply = goalTurn(thread, chain, byUser, last);
+  if (goalReply) return;
   if (from?.kind === "task") {
     return toolRound(
       thread,
@@ -1174,10 +1200,16 @@ export const mockBackend = {
               role: roleOf(t),
               status: t.status,
               last_reply: textOf([...t.messages].reverse().find((m) => m.role === "assistant" && textOf(m))),
+              goal_status: t.goal?.status,
             })),
         );
       case "get_thread":
         return r(get(args.id));
+      case "goal_action": {
+        const t = get(args.threadId);
+        goalAction(t, args.action);
+        return r(t);
+      }
       case "search_threads":
         return r(search(String(args.query ?? ""), args.limit ?? 50));
       case "get_log":
@@ -1228,8 +1260,17 @@ export const mockBackend = {
         if (running.has(t.id)) throw "a reply is already being generated in this thread";
         const text = String(args.text).trim();
         const cmd = parseCommand(text);
+        let goalCondition: string | null = null;
+        if (cmd?.name === "goal") {
+          goalCondition = goalCommand(t, cmd.rest);
+          if (!goalCondition) return r(t);
+        }
         const skill = cmd ? findSkill(cmd.name) : undefined;
-        if (t.messages.length === 0 && t.title === "New thread") t.title = titleFrom(text);
+        if (t.messages.length === 0 && t.title === "New thread") t.title = titleFrom(goalCondition ?? text);
+        if (goalCondition) {
+          t.goal = newGoal(t, goalCondition);
+          emitGoal(t);
+        }
         t.messages.push({
           id: uid(),
           role: "user",
@@ -1337,3 +1378,242 @@ export const mockBackend = {
     return () => listeners.delete(handler);
   },
 };
+
+// ----- goals: a scripted run of the goal skill and the evaluator ------------
+
+/** Sub-threads spawned in the current tool round, so a plan can link them as "#1", "#2". */
+const roundSpawns = new Map<string, string[]>();
+
+const emitGoal = (t: Thread) => emit({ type: "goal_updated", thread_id: t.id, goal: t.goal ? structuredClone(t.goal) : null });
+
+const subsRunning = (t: Thread) => [...threads.values()].some((x) => x.parent_id === t.id && running.has(x.id));
+
+function newGoal(t: Thread, condition: string): Goal {
+  return {
+    id: uid(),
+    condition,
+    status: "active",
+    plan: [],
+    started_at: now(),
+    turns: 0,
+    max_turns: settings.goal?.max_turns ?? 20,
+    idle_turns: 0,
+    from_message: t.messages.length,
+    checked_upto: t.messages.length,
+    checks: [],
+  };
+}
+
+/** Like goal_command in the core: true when handled without a model turn. */
+function goalCommand(t: Thread, rest: string): string | null {
+  const r = rest.trim().toLowerCase();
+  if (r === "" || r === "status") {
+    if (!t.goal) throw "goal: no goal is set. Type /goal followed by the condition to reach";
+    return "";
+  }
+  if (r === "pause" || r === "resume" || r === "continue" || ["clear", "stop", "off", "reset", "none", "cancel"].includes(r)) {
+    goalAction(t, r === "pause" ? "pause" : r === "resume" || r === "continue" ? "resume" : "clear");
+    return "";
+  }
+  if (t.parent_id) throw "goal: goals run in a primary (top-level) thread, which can start sub-threads";
+  return rest.trim();
+}
+
+function goalAction(t: Thread, action: "pause" | "resume" | "clear") {
+  if (!t.goal) throw "goal: no goal is set in this thread";
+  if (action === "clear") t.goal = undefined;
+  else if (action === "pause") {
+    if (t.goal.status !== "active") throw "goal: the goal isn't active";
+    t.goal.status = "paused";
+    t.goal.status_reason = "Paused by you.";
+  } else {
+    if (t.goal.status === "active") throw "goal: the goal is already active";
+    if (running.has(t.id)) throw "a reply is already being generated in this thread";
+    Object.assign(t.goal, { status: "active", status_reason: undefined, ended_at: undefined, idle_turns: 0 });
+    if (t.goal.turns >= t.goal.max_turns) t.goal.max_turns = t.goal.turns + (settings.goal?.max_turns ?? 20);
+    goalNote(t, "resume", `The user resumed the goal: ${t.goal.condition}\n\nContinue from where the work stopped.`);
+  }
+  emitGoal(t);
+  touch(t);
+}
+
+function goalNote(t: Thread, kind: GoalNote["kind"], text: string) {
+  const m: Message = { id: uid(), role: "user", parts: [{ type: "text", text }], created_at: now(), goal_note: { goal_id: t.goal!.id, kind } };
+  t.messages.push(m);
+  emit({ type: "message_added", thread_id: t.id, message: m });
+  running.set(t.id, () => {});
+  setTimeout(() => mockTurn(t, uid(), false), 150);
+}
+
+/** After a turn: the evaluator's check, as in after_goal_turn. */
+function afterGoalTurn(t: Thread, last: Message) {
+  const g = t.goal;
+  if (!g || g.status !== "active" || running.has(t.id)) return;
+  if (last.error) {
+    g.status = "paused";
+    g.status_reason = last.error === "Stopped." ? "Paused because you stopped the turn." : `Paused because a turn failed: ${last.error}`;
+    return emitGoal(t);
+  }
+  if (subsRunning(t)) return;
+  setTimeout(() => {
+    if (t.goal !== g || g.status !== "active" || running.has(t.id) || subsRunning(t)) return;
+    const reply = textOf(last);
+    const allDone = g.plan.length > 0 && g.plan.every((s) => s.status === "done");
+    const met = allDone && /evidence/i.test(reply);
+    const reason = met
+      ? "Every step is done and the reply quotes the evidence for each part of the condition: the combined result and the review's three passing checks."
+      : allDone
+        ? "The reply says every step is done but doesn't show the final result or what the review checked, so there is no evidence the condition holds."
+        : "The plan still has steps that aren't done.";
+    const usedTools = t.messages.slice(g.checked_upto).some((m) => m.role === "assistant" && m.parts.some((p) => p.type === "tool_call"));
+    g.turns++;
+    g.checked_upto = t.messages.length;
+    g.idle_turns = usedTools ? 0 : g.idle_turns + 1;
+    g.checks.push({ turn: g.turns, verdict: met ? "met" : "not_met", reason, at: now(), model: settings.goal?.evaluator_model ?? "claude-haiku-5-5" });
+    if (met) {
+      g.status = "met";
+      g.ended_at = now();
+    } else if (g.idle_turns >= 2) {
+      g.status = "paused";
+      g.status_reason = "Paused: 2 goal turns in a row made no tool calls, so the work looks stuck. Send a message or /goal resume to go on.";
+    } else if (g.turns >= g.max_turns) {
+      g.status = "budget_limited";
+      g.ended_at = now();
+    }
+    emitGoal(t);
+    touch(t);
+    if (g.status === "active")
+      goalNote(
+        t,
+        "continue",
+        `Goal check after turn ${g.turns} of ${g.max_turns}: not met yet. ${reason}\n\nKeep working toward the goal: ${g.condition}`,
+      );
+    else if (g.status === "budget_limited")
+      goalNote(t, "budget", `Goal check: the goal used its budget of ${g.max_turns} turns without the condition holding.`);
+  }, 700);
+}
+
+const step = (title: string, status: PlanStep["status"], note?: string, thread_id?: string): PlanStep => ({ title, status, note, thread_id });
+
+/** The scripted goal skill. Returns true when it handled the turn. */
+function goalTurn(t: Thread, chain: string, byUser: boolean, last?: Message): boolean {
+  const g = t.goal;
+  const from = last?.from_thread;
+  if (from?.kind === "task" && t.parent_id && threads.get(t.parent_id)?.goal) {
+    const task = textOf(last);
+    const kind = /^Survey/.test(task) ? "survey" : /^Plan/.test(task) ? "plan" : /^Review/.test(task) ? "review" : "work";
+    const replies = {
+      survey:
+        "Survey done. What exists: a README with build steps, a test script, and a PR template. What's missing: anything on first-time setup and how reviews work. Tools available: file reads and the web fetch integration.",
+      plan: "Proposed plan:\n1. Gather what exists (done by the survey).\n2. Draft the setup and testing sections.\n3. Draft the contributing and review sections.\n4. Combine and review against the condition.\n\nSteps 2 and 3 are independent and can run at the same time.",
+      work: "Drafted the section (about 300 words). Evidence: the text is below, each command was copied from the README and checked against the scripts in package.json.\n\n> (canned draft from the browser mock)",
+      review:
+        "Review done. Evidence: (1) every section the condition names is present, (2) each command in the guide matches the repo's scripts, (3) the page is one page (about 640 words). All three checks pass.",
+    };
+    toolRound(t, chain, byUser, [{ name: "post_to_log", input: { text: `Picked up: ${task.split("\n")[0].slice(0, 80)}` } }], "A task from the orchestrator. I'll log that I'm on it.", replies[kind]);
+    return true;
+  }
+  if (!g || t.parent_id) return false;
+  if (last?.skill?.name === "goal") {
+    toolRound(
+      t,
+      chain,
+      byUser,
+      [
+        { name: "set_status", input: { status: "Planning the goal" } },
+        { name: "spawn_subthread", input: { title: "Survey", task: `Survey the current state for this goal and report facts only, no plan: ${g.condition}` } },
+        { name: "spawn_subthread", input: { title: "Planner", task: `Plan 3 to 8 steps, each with a check, for this goal. Don't do the work yet: ${g.condition}` } },
+      ],
+      "The user set a goal. Before acting I'll pin down the condition and get a survey and a draft plan from two sub-threads.",
+      `**Outcome:** ${g.condition}\n**Evidence:** the finished result, plus a review that checks each part of the condition\n**Stop if:** something only you can provide is missing\n\nI started a **Survey** and a **Planner** sub-thread. I'll merge their reports into a plan.`,
+    );
+    return true;
+  }
+  if (from?.kind === "subthread_result") {
+    if (subsRunning(t)) {
+      streamReply(t, `${from.title} reported. Others are still working.`, `**${from.title}** is in. Waiting for the rest.`, [], (m) => endTurn(t, m, chain, byUser));
+      return true;
+    }
+    const inProgress = g.plan.filter((s) => s.status === "in_progress");
+    if (g.plan.length === 0) {
+      toolRound(
+        t,
+        chain,
+        byUser,
+        [
+          { name: "spawn_subthread", input: { title: "Draft: setup and tests", task: `Step 2 of the goal "${g.condition}": draft the setup and testing sections. Report the text and how you checked it.` } },
+          { name: "spawn_subthread", input: { title: "Draft: contributing", task: `Step 3 of the goal "${g.condition}": draft the contributing and review sections. Report the text and how you checked it.` } },
+          {
+            name: "update_goal_plan",
+            input: {
+              steps: [
+                step("Gather what exists", "done", "Survey: README, test script, PR template; setup and reviews missing"),
+                step("Draft setup and testing", "in_progress", "Check: every command matches package.json", "#1"),
+                step("Draft contributing and review", "in_progress", "Check: covers opening a PR and reviews", "#2"),
+                step("Combine and review against the condition", "pending", "Check: all parts present, one page"),
+              ],
+            },
+          },
+        ],
+        "Both reports are in. I'll merge them into a four-step plan and start the two independent drafts in parallel.",
+        "Plan recorded. Steps 2 and 3 are independent, so two sub-threads are drafting them at the same time.",
+      );
+      return true;
+    }
+    if (inProgress.length === 2) {
+      toolRound(
+        t,
+        chain,
+        byUser,
+        [
+          { name: "spawn_subthread", input: { title: "Review", task: `Review the combined draft against the goal "${g.condition}". Report each check and whether it passed.` } },
+          {
+            name: "update_goal_plan",
+            input: {
+              steps: [
+                g.plan[0],
+                { ...g.plan[1], status: "done", note: "Drafted; commands checked against package.json" },
+                { ...g.plan[2], status: "done", note: "Drafted; covers PRs and reviews" },
+                step("Combine and review against the condition", "in_progress", "Check: all parts present, one page", "#1"),
+              ],
+            },
+          },
+        ],
+        "Both drafts passed their checks. Next is the review step.",
+        "Steps 2 and 3 are done. A **Review** sub-thread is checking the combined draft.",
+      );
+      return true;
+    }
+    if (inProgress.length === 1) {
+      toolRound(
+        t,
+        chain,
+        byUser,
+        [{ name: "update_goal_plan", input: { steps: g.plan.map((s) => ({ ...s, status: "done", note: s.status === "in_progress" ? "Review: 3 of 3 checks pass" : s.note })) } }],
+        "The review is back. Marking the last step done.",
+        "All four steps are done: the drafts are combined and the review is finished.",
+      );
+      return true;
+    }
+  }
+  if (last?.goal_note?.kind === "continue") {
+    toolRound(
+      t,
+      chain,
+      byUser,
+      [{ name: "post_to_log", input: { text: "Goal evidence: final guide saved; review checks 3/3 passed." } }],
+      "The evaluator wants the evidence in the conversation, not just my word. I'll quote it.",
+      "Evidence that the goal holds:\n\n- **Result:** the combined guide, saved, about 640 words (one page).\n- **Sections:** setup, running tests, opening a PR, reviews: all present (review check 1).\n- **Accuracy:** every command matches the repo's scripts (review check 2).\n- **Length:** one page (review check 3).",
+    );
+    return true;
+  }
+  if (last?.goal_note?.kind === "budget") {
+    streamReply(t, "Out of turns.", "Summary: done so far is in the plan above. Next step: finish the open steps.", [], (m) => endTurn(t, m, chain, byUser));
+    return true;
+  }
+  if (last?.goal_note?.kind === "resume") {
+    streamReply(t, "The user resumed the goal.", "Picking the goal back up from the plan above.", [], (m) => endTurn(t, m, chain, byUser));
+    return true;
+  }
+  return false;
+}

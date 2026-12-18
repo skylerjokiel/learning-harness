@@ -9,7 +9,9 @@
 //! Skills come from two places:
 //!
 //! * **Built-in** skills are compiled in from `crates/harness-core/skills/`.
-//!   Today that is `create-skill`, which helps the user write new skills.
+//!   Today those are `create-skill`, which helps the user write new skills,
+//!   and `goal`, which plans with sub-threads and works until a condition
+//!   holds (see [`crate::goal`]).
 //! * **User** skills live in the `skills/` folder of the app's data directory.
 //!   A user skill with a built-in's name takes its place.
 //!
@@ -40,10 +42,13 @@ pub const SKILL_FILE: &str = "SKILL.md";
 pub const MAX_NAME: usize = 64;
 
 /// Skills compiled into the harness: (name, SKILL.md).
-const BUILTIN: &[(&str, &str)] = &[(
-    "create-skill",
-    include_str!("../skills/create-skill/SKILL.md"),
-)];
+const BUILTIN: &[(&str, &str)] = &[
+    (
+        "create-skill",
+        include_str!("../skills/create-skill/SKILL.md"),
+    ),
+    ("goal", include_str!("../skills/goal/SKILL.md")),
+];
 
 /// A skill as listed: what the slash menu and the `load_skill` tool show.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -510,7 +515,7 @@ mod tests {
                 .map(|i| i.name)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(names(&store), vec!["create-skill"]);
+        assert_eq!(names(&store), vec!["create-skill", "goal"]);
         assert!(store.get("create-skill").unwrap().info.builtin);
         assert!(store.delete("create-skill").is_err());
 
@@ -532,13 +537,13 @@ mod tests {
             "Short."
         );
         assert!(store.read_file("release-notes", "../x").is_err());
-        assert_eq!(names(&store), vec!["create-skill", "release-notes"]);
+        assert_eq!(names(&store), vec!["create-skill", "goal", "release-notes"]);
 
         // A user skill replaces the built-in of the same name, and deleting it
         // brings the built-in back.
         store.save("create-skill", "Mine.", "Custom.", &[]).unwrap();
         assert!(!store.get("create-skill").unwrap().info.builtin);
-        assert_eq!(names(&store), vec!["create-skill", "release-notes"]);
+        assert_eq!(names(&store), vec!["create-skill", "goal", "release-notes"]);
         store.delete("create-skill").unwrap();
         assert!(store.get("create-skill").unwrap().info.builtin);
 
@@ -551,7 +556,7 @@ mod tests {
             .is_err());
         assert!(matches!(store.get("nope"), Err(Error::SkillNotFound(_))));
         store.delete("release-notes").unwrap();
-        assert_eq!(names(&store), vec!["create-skill"]);
+        assert_eq!(names(&store), vec!["create-skill", "goal"]);
     }
 
     #[test]

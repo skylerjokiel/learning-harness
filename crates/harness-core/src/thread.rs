@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::goal::{Goal, GoalNote, GoalStatus};
 use crate::skills::SkillUse;
 use crate::tools::ToolSet;
 use crate::trace::RequestTrace;
@@ -107,6 +108,10 @@ pub struct Message {
     /// tool list so earlier requests stay unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skills_list: Option<String>,
+    /// Set on a user-role message the harness added to keep a goal going
+    /// (see [`crate::goal`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_note: Option<GoalNote>,
     /// How the model call that produced this assistant message went: timing,
     /// what was sent, what streamed back, and the tools it ran. For the
     /// inspector; never sent to a model.
@@ -156,6 +161,7 @@ impl Message {
             from_thread: None,
             skill: None,
             skills_list: None,
+            goal_note: None,
             trace: None,
         }
     }
@@ -229,6 +235,9 @@ pub struct Thread {
     /// to it, and prompt caching needs it). `None` until then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_set: Option<ToolSet>,
+    /// The goal this thread is working toward, set with `/goal`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<Goal>,
     /// Set on the sub-threads one `compare_models` call started: an id the
     /// runs of that comparison share. Their replies go back to the primary
     /// as the tool's result, not as messages.
@@ -255,6 +264,7 @@ impl Thread {
             status: None,
             drop_mismatched_thinking: false,
             tool_set: None,
+            goal: None,
             comparison: None,
             messages: Vec::new(),
         }
@@ -296,6 +306,7 @@ impl Thread {
             role: self.role(),
             status: self.status.clone(),
             last_reply,
+            goal_status: self.goal.as_ref().map(|g| g.status),
         }
     }
 
@@ -327,6 +338,9 @@ pub struct ThreadSummary {
     /// The start of the latest assistant reply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_reply: Option<String>,
+    /// The state of the thread's goal, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_status: Option<GoalStatus>,
 }
 
 /// The first `max` characters of `text` on one line, with an ellipsis if cut.

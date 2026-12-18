@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { ThreadSummary } from "../types";
+import type { GoalStatus, ThreadSummary } from "../types";
 import { RoleBadge } from "./RoleBadge";
 import { keyLabel } from "../shortcuts";
 
@@ -162,6 +162,15 @@ export function Sidebar(p: Props) {
                 </div>
                 <div className="thread-meta">
                   <RoleBadge role={t.role} />
+                  {t.goal_status && (
+                    <span
+                      className={`goal-mark sidebar ${t.goal_status}`}
+                      title={GOAL_TITLES[t.goal_status]}
+                      aria-label={GOAL_TITLES[t.goal_status]}
+                    >
+                      {t.goal_status === "met" ? "✓ Goal" : "◎ Goal"}
+                    </span>
+                  )}
                   {t.status ? (
                     <span className="thread-status" title={t.status}>
                       {t.status}
@@ -220,3 +229,11 @@ export function Sidebar(p: Props) {
     </aside>
   );
 }
+
+const GOAL_TITLES: Record<GoalStatus, string> = {
+  active: "Working toward a goal",
+  paused: "Goal paused",
+  met: "Goal met",
+  impossible: "Goal can't be met",
+  budget_limited: "Goal ran out of turns",
+};

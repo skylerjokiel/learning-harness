@@ -70,6 +70,7 @@ pub const READ_LOG: &str = "read_log";
 pub const SET_STATUS: &str = "set_status";
 pub const LOAD_SKILL: &str = "load_skill";
 pub const SAVE_SKILL: &str = "save_skill";
+pub const UPDATE_GOAL_PLAN: &str = "update_goal_plan";
 
 fn spec(name: &str, description: &str, properties: Value, required: &[&str]) -> ToolSpec {
     ToolSpec {
@@ -165,6 +166,40 @@ pub fn tool_specs(primary: bool) -> Vec<ToolSpec> {
         &["status"],
     ));
     tools
+}
+
+/// The goal tool, offered to every primary thread whatever the coordination
+/// setting (a goal can run without sub-threads). See [`crate::goal`].
+pub fn goal_tool_specs() -> Vec<ToolSpec> {
+    vec![spec(
+        UPDATE_GOAL_PLAN,
+        "Record the plan for this thread's goal (set by the user with /goal), replacing the \
+         previous one. Call it once the plan is drafted, and again whenever a step starts, \
+         finishes, gets blocked or the plan changes. Keep steps few (3 to 8) and concrete; \
+         note says how the step is checked or what came of it.",
+        json!({
+            "steps": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "title": {"type": "string"},
+                        "status": {
+                            "type": "string",
+                            "enum": ["pending", "in_progress", "done", "blocked"],
+                        },
+                        "note": {"type": "string"},
+                        "thread_id": {
+                            "type": "string",
+                            "description": "The sub-thread working on this step, if any.",
+                        },
+                    },
+                    "required": ["title", "status"],
+                },
+            },
+        }),
+        &["steps"],
+    )]
 }
 
 /// The skill tools, offered to every thread whatever the coordination
@@ -379,6 +414,10 @@ impl Harness {
             SET_STATUS => self.tool_set_status(cx, input).await,
             LOAD_SKILL => self.tool_load_skill(input),
             SAVE_SKILL => self.tool_save_skill(input),
+            UPDATE_GOAL_PLAN if primary => {
+                self.tool_update_goal_plan(&cx.thread.id, input, cx.emit)
+                    .await
+            }
             n if crate::inspect::is_inspect_tool(n) => self.run_inspect(cx, n, input).await,
             other => Err(format!("{other} is not available in this thread")),
         }
@@ -700,7 +739,10 @@ impl Harness {
         if self.is_running(target) {
             return Ok(self.queue(target, messages));
         }
-        let max = self.settings().await.max_wakeups_per_chain;
+        let max = match self.chain_limit(&chain) {
+            Some(max) => max,
+            None => self.settings().await.max_wakeups_per_chain,
+        };
         if !self.take_wakeup(&chain, max) {
             self.append_inbound(target, messages, &emit).await?;
             return Ok(format!(

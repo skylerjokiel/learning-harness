@@ -5,6 +5,7 @@ import {
   mcpName,
   type ApprovalDecision,
   type ApprovalRequest,
+  type GoalAction,
   type LogEntry,
   type Part,
   type ProviderStatus,
@@ -17,6 +18,7 @@ import { MessageView, Markdown, ThinkingBlock } from "./MessageView";
 import { Composer } from "./Composer";
 import { Inspector, type InspectorTab } from "./Inspector";
 import { FindBar, type FindRequest } from "./FindBar";
+import { GoalPanel } from "./GoalPanel";
 
 /** A reply that is still streaming. */
 export interface LiveReply {
@@ -47,6 +49,8 @@ interface Props {
   onStop: () => void;
   onModelChange: (provider: string, model: string) => void;
   onSystemPrompt: (prompt: string | null) => void;
+  /** Pause, resume or clear the thread's goal. */
+  onGoalAction: (action: GoalAction) => void;
   /** Find in this thread (Cmd/Ctrl+F); null when the find bar is closed. */
   find: FindRequest | null;
   onCloseFind: () => void;
@@ -67,6 +71,7 @@ export function ChatView({
   onStop,
   onModelChange,
   onSystemPrompt,
+  onGoalAction,
   find,
   onCloseFind,
 }: Props) {
@@ -244,6 +249,16 @@ export function ChatView({
               </button>
             </div>
           </div>
+        )}
+
+        {thread.goal && (
+          <GoalPanel
+            goal={thread.goal}
+            titles={titles}
+            roles={roles}
+            onOpenThread={onOpenThread}
+            onAction={onGoalAction}
+          />
         )}
 
         {showTools && <ToolsPanel thread={thread} />}

@@ -25,6 +25,7 @@ export function SettingsDialog({ settings, providers, skills, onSkillsChanged, o
   const [draft, setDraft] = useState<Settings>(structuredClone(settings));
   const restricted = draft.allowed_models.length > 0;
   const allModels = providers.flatMap((p) => p.models);
+  const goal = draft.goal ?? { max_turns: 20, evaluator_model: "claude-haiku-5-5", max_wakeups_per_turn: 16 };
 
   const setAllowed = (allowed: string[]) =>
     setDraft((d) => ({
@@ -187,6 +188,62 @@ export function SettingsDialog({ settings, providers, skills, onSkillsChanged, o
                   between primaries) it uses one. When they run out, messages are still delivered but nothing else
                   starts.
                 </p>
+                <h4 className="settings-sub">Goals</h4>
+                <p className="muted small">
+                  <code>/goal</code> followed by a condition plans the work with sub-threads, then keeps going turn after
+                  turn until a model judges the condition met. <code>/goal pause</code>, <code>/goal resume</code> and{" "}
+                  <code>/goal clear</code> control it.
+                </p>
+                <label className="narrow">
+                  Turns a goal may take
+                  <input
+                    type="number"
+                    min={1}
+                    max={200}
+                    value={goal.max_turns}
+                    onChange={(e) =>
+                      setDraft({ ...draft, goal: { ...goal, max_turns: Math.max(1, Math.floor(Number(e.target.value) || 1)) } })
+                    }
+                  />
+                </label>
+                <label className="narrow">
+                  Wake-ups per goal turn
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={goal.max_wakeups_per_turn}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        goal: { ...goal, max_wakeups_per_turn: Math.max(0, Math.floor(Number(e.target.value) || 0)) },
+                      })
+                    }
+                  />
+                </label>
+                <label>
+                  Model that checks whether a goal is met
+                  <select
+                    value={goal.evaluator_model}
+                    onChange={(e) => setDraft({ ...draft, goal: { ...goal, evaluator_model: e.target.value } })}
+                  >
+                    {providers.map((p) => (
+                      <optgroup key={p.id} label={p.display_name}>
+                        {p.models.map((m) => (
+                          <option key={m.id} value={m.id} disabled={!isAllowed(draft, m.id)}>
+                            {m.display_name}
+                            {isAllowed(draft, m.id) ? "" : " (not allowed)"}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                </label>
+                <p className="muted small">
+                  A small, fast model is enough: it reads the conversation and answers met, not met or impossible. If it
+                  isn&apos;t allowed, the thread&apos;s own model checks. A plan step run in a sub-thread uses two
+                  wake-ups (its task and its report).
+                </p>
                 <label className="check">
                   <input
                     type="checkbox"
@@ -269,7 +326,7 @@ type SectionId = "models" | "threads" | "skills" | "integrations" | "keys";
 
 const SECTIONS: { id: SectionId; title: string; blurb: string }[] = [
   { id: "models", title: "Models", blurb: "Which model new threads use, which models can be called, and the default system prompt." },
-  { id: "threads", title: "Threads", blurb: "How threads work together: sub-threads, the status board and the shared log." },
+  { id: "threads", title: "Threads", blurb: "How threads work together: sub-threads, the status board, the shared log and goals." },
   { id: "skills", title: "Skills", blurb: "Reusable instructions you run with a slash command." },
   { id: "integrations", title: "Integrations", blurb: "MCP servers that give models more tools." },
   { id: "keys", title: "API keys", blurb: "Credentials and endpoints for each model provider." },

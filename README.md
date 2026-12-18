@@ -46,6 +46,9 @@ are canned. `node scripts/readme-screenshots.cjs` regenerates them.
   about it, and run one prompt on several models to compare the answers
 - Skills (see below): type `/` to pick a saved set of instructions and run
   it; a built-in `/create-skill` writes new ones with you
+- Goals (see below): `/goal <condition>` plans with sub-threads, hands each
+  step to a sub-thread, and keeps going turn after turn until an evaluator
+  model judges the condition met
 - MCP servers (see below): add stdio or HTTP servers in Settings and models
   can call their tools, after you allow each call (or not, per server)
 
@@ -164,7 +167,7 @@ A skill is a folder with a `SKILL.md`: front matter with a `name` and a
 `description`, then Markdown instructions, plus any reference files. It is
 the same layout Claude Code uses, so skills can be copied across. User skills
 live in the app's data folder under `skills/`; built-in ones are compiled in
-from `crates/harness-core/skills/` (today just `create-skill`), and a user
+from `crates/harness-core/skills/` (`create-skill` and `goal`), and a user
 skill with the same name replaces a built-in.
 
 - **Run one**: start a message with `/name` (or `\name`). Typing the slash
@@ -186,6 +189,35 @@ skill with the same name replaces a built-in.
   (`thinking.block_binding.prefix_mismatch_behavior: "drop_block"`) and
   retries once.
 - **Manage them** in Settings: list, edit, customize a built-in, delete.
+
+### Goals
+
+`/goal <condition>` sets a finish line for a primary thread and keeps the
+thread working until it is reached. It takes what Claude Code's
+[`/goal`](https://code.claude.com/docs/en/goal) and Codex's
+[goals](https://developers.openai.com/cookbook/examples/codex/using_goals_in_codex)
+have in common, and adds planning with sub-threads:
+
+- **Plan, then execute**: the built-in `goal` skill has the model pin the
+  condition down, start a *Survey* and a *Planner* sub-thread, merge their
+  reports into 3 to 8 checkable steps (saved with the `update_goal_plan`
+  tool and shown above the chat), then hand each step to an executor
+  sub-thread, independent steps in parallel, and check each report.
+- **A separate judge**: after every turn, an evaluator model (Haiku by
+  default) reads the conversation and answers *met*, *not met* or
+  *impossible* with a reason. It has no tools, so only evidence in the
+  conversation counts. "Not met" adds a goal-check message with the reason
+  and starts the next turn. The check waits while sub-threads still work.
+- **Limits**: a turn budget (20 by default; when it runs out the model
+  summarises what's done and left), a stuck guard (two goal turns in a row
+  with no tool calls pause the goal), and a failed or stopped turn pauses
+  it. Goal turns get their own wake-up allowance (16 per turn) since each
+  sub-thread step takes two.
+- **Control it** with `/goal` (status), `/goal pause`, `/goal resume`,
+  `/goal clear`, or the panel's buttons. Settings → Threads → Goals holds the
+  budget, wake-ups and evaluator model.
+
+![A goal in progress: the condition, a four-step plan with sub-threads, and the evaluator's latest check](docs/screenshots/goal/goal-working.png)
 
 ![Settings: sections on the left (models, threads, skills, integrations, API keys), the chosen one on the right](docs/screenshots/readme/settings.png)
 

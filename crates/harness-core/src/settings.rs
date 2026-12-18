@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::goal::GoalSettings;
 use crate::mcp::McpServerConfig;
 use crate::provider::anthropic;
 use crate::Result;
@@ -58,6 +59,9 @@ pub struct Settings {
     /// [`crate::mcp::catalog::defaults`]), so removing them sticks.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub integrations_seeded: bool,
+    /// How `/goal` runs: turn budget, evaluator model, wake-ups per turn.
+    #[serde(default)]
+    pub goal: GoalSettings,
 }
 
 fn yes() -> bool {
@@ -87,6 +91,7 @@ impl Default for Settings {
             max_wakeups_per_chain: DEFAULT_MAX_WAKEUPS,
             mcp_servers: Vec::new(),
             integrations_seeded: false,
+            goal: GoalSettings::default(),
         }
     }
 }

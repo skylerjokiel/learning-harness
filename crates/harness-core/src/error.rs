@@ -37,6 +37,9 @@ pub enum Error {
     #[error("a reply is already being generated in this thread")]
     Busy,
 
+    #[error("goal: {0}")]
+    Goal(String),
+
     #[error("cancelled")]
     Cancelled,
 

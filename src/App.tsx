@@ -87,6 +87,12 @@ export default function App() {
         if (e.entry.kind === "status" || e.entry.kind === "spawned") refreshThreads();
         return;
       }
+      if (e.type === "goal_updated") {
+        if (e.thread_id === activeIdRef.current)
+          setActive((t) => (t && t.id === e.thread_id ? { ...t, goal: e.goal ?? undefined } : t));
+        refreshThreads();
+        return;
+      }
       if (e.type === "approval_requested") {
         setApprovals((a) => (a.some((x) => x.call_id === e.request.call_id) ? a : [...a, e.request]));
         return;
@@ -301,6 +307,7 @@ export default function App() {
           onStop={() => active && api.stopGeneration(active.id).catch(report)}
           onModelChange={(p, m) => active && api.setThreadModel(active.id, p, m).then(updateActive).catch(report)}
           onSystemPrompt={(s) => active && api.setSystemPrompt(active.id, s).then(updateActive).catch(report)}
+          onGoalAction={(a) => active && api.goalAction(active.id, a).then(updateActive).catch(report)}
           find={active ? find : null}
           onCloseFind={() => setFind(null)}
         />
