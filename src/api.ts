@@ -18,6 +18,7 @@ import type {
   Settings,
   Skill,
   SkillInfo,
+  GoalAction,
   Thread,
   ThreadSummary,
 } from "./types";
@@ -65,6 +66,8 @@ export const api = {
     call<Thread>("set_system_prompt", { id, prompt }),
   sendMessage: (threadId: string, text: string) =>
     call<Thread>("send_message", { threadId, text }),
+  /** Pause, resume or clear a thread's goal. */
+  goalAction: (threadId: string, action: GoalAction) => call<Thread>("goal_action", { threadId, action }),
   inspectRequest: (threadId: string, messageId: string) =>
     call<InspectedRequest>("inspect_request", { threadId, messageId }),
   stopGeneration: (threadId: string) => call<boolean>("stop_generation", { threadId }),

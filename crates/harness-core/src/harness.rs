@@ -22,6 +22,7 @@ use tokio::sync::{Mutex as AsyncMutex, RwLock};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::goal::{self, Goal};
 use crate::log::{LogEntry, LogKind, LogStore};
 use crate::mcp::{self, McpManager, McpServerConfig, McpServerStatus, McpState};
 use crate::provider::{
@@ -31,7 +32,9 @@ use crate::settings::Settings;
 use crate::skills::{self, Skill, SkillInfo, SkillStore, SkillUse};
 use crate::store::ThreadStore;
 use crate::thread::{title_from, Message, Part, Role, Thread, ThreadSummary, DEFAULT_TITLE};
-use crate::tools::{skill_tool_specs, tool_specs, CallContext, McpToolRef, ToolSet};
+use crate::tools::{
+    goal_tool_specs, skill_tool_specs, tool_specs, CallContext, McpToolRef, ToolSet,
+};
 use crate::trace::{RequestShape, RequestTrace, Stopwatch, ToolRun};
 use crate::{Error, Result};
 
@@ -82,6 +85,12 @@ pub enum ChatEvent {
     LogAppended { primary_id: String, entry: LogEntry },
     /// The turn ended. `message.error` is set if it failed or was stopped.
     Finished { thread_id: String, message: Message },
+    /// The thread's goal changed: set, checked, re-planned, paused, ended,
+    /// or cleared (`goal: None`).
+    GoalUpdated {
+        thread_id: String,
+        goal: Option<crate::goal::Goal>,
+    },
 }
 
 /// A tool call the user has to allow first.
@@ -128,6 +137,8 @@ pub struct Harness {
     pub(crate) inbox: Mutex<HashMap<String, Vec<Message>>>,
     /// Wake-ups used so far, by chain id.
     chains: Mutex<HashMap<String, u32>>,
+    /// Chains with their own wake-up limit (goal turns), by chain id.
+    chain_limits: Mutex<HashMap<String, u32>>,
     /// Connections to the user's MCP servers.
     pub(crate) mcp: McpManager,
     /// Tool calls waiting for the user, by call id.
@@ -160,10 +171,19 @@ impl Harness {
             running: Mutex::new(HashMap::new()),
             inbox: Mutex::new(HashMap::new()),
             chains: Mutex::new(HashMap::new()),
+            chain_limits: Mutex::new(HashMap::new()),
         })
     }
 
     // ----- providers & settings -------------------------------------------------
+
+    pub(crate) fn provider(&self, id: &str) -> Result<Arc<dyn crate::Provider>> {
+        self.registry.get(id)
+    }
+
+    pub(crate) fn provider_infos(&self) -> Vec<ProviderInfo> {
+        self.registry.infos()
+    }
 
     pub fn providers(&self) -> Vec<ProviderInfo> {
         self.registry.infos()
@@ -338,6 +358,9 @@ impl Harness {
             Vec::new()
         };
         tools.extend(skill_tool_specs());
+        if thread.is_primary() {
+            tools.extend(goal_tool_specs());
+        }
         let mut set = ToolSet {
             tools,
             mcp: Vec::new(),
@@ -424,7 +447,11 @@ impl Harness {
     }
 
     /// Global search over thread titles and message text.
-    pub fn search_threads(&self, query: &str, limit: usize) -> Result<Vec<crate::search::SearchHit>> {
+    pub fn search_threads(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<crate::search::SearchHit>> {
         self.store.search(query, limit)
     }
 
@@ -508,6 +535,19 @@ impl Harness {
         }
     }
 
+    /// Give `chain` its own wake-up limit instead of the setting's.
+    pub(crate) fn set_chain_limit(&self, chain: &str, max: u32) {
+        self.chain_limits
+            .lock()
+            .unwrap()
+            .insert(chain.to_string(), max);
+    }
+
+    /// The wake-up limit of `chain`, if it has its own.
+    pub(crate) fn chain_limit(&self, chain: &str) -> Option<u32> {
+        self.chain_limits.lock().unwrap().get(chain).copied()
+    }
+
     pub(crate) fn refund_wakeup(&self, chain: &str) {
         if let Some(used) = self.chains.lock().unwrap().get_mut(chain) {
             *used = used.saturating_sub(1);
@@ -584,6 +624,22 @@ impl Harness {
         }
         // `/name ...` runs a skill. Look it up before anything is saved, so an
         // unknown command fails without touching the thread.
+        let mut goal_condition = None;
+        if let Some((name, rest)) = skills::parse_command(text) {
+            if name == goal::SKILL
+                && self
+                    .skills
+                    .get(name)
+                    .map(|s| s.info.builtin)
+                    .unwrap_or(false)
+            {
+                match self.goal_command(thread_id, rest, &emit).await? {
+                    Some(condition) => goal_condition = Some(condition),
+                    // Handled without a model turn.
+                    None => return self.get_thread(thread_id),
+                }
+            }
+        }
         let skill = match skills::parse_command(text) {
             Some((name, _)) => {
                 let s = self.skills.get(name)?;
@@ -596,10 +652,18 @@ impl Harness {
         };
         let token = self.begin_turn(thread_id).await?;
         let list = self.skills_list_text();
+        let max_turns = self.settings().await.goal.max_turns;
         let saved = self
             .modify(thread_id, |t| {
                 if t.messages.is_empty() && t.title == DEFAULT_TITLE {
-                    t.title = title_from(text);
+                    t.title = match &goal_condition {
+                        Some(c) => title_from(c),
+                        None => title_from(text),
+                    };
+                }
+                if let Some(c) = &goal_condition {
+                    // A new goal replaces any earlier one.
+                    t.goal = Some(Goal::new(c, t.messages.len(), max_turns));
                 }
                 let mut m = Message::user(text);
                 m.skill = skill;
@@ -614,8 +678,19 @@ impl Harness {
                 return Err(e);
             }
         };
-        // Each message from the user starts a new chain of automatic turns.
-        let chain = Uuid::new_v4().to_string();
+        if goal_condition.is_some() {
+            emit(ChatEvent::GoalUpdated {
+                thread_id: thread_id.to_string(),
+                goal: thread.goal.clone(),
+            });
+        }
+        // Each message from the user starts a new chain of automatic turns,
+        // with more wake-ups while a goal runs.
+        let chain = if thread.goal.as_ref().is_some_and(|g| g.status.is_active()) {
+            self.new_goal_chain().await
+        } else {
+            Uuid::new_v4().to_string()
+        };
         self.spawn_turn(thread_id.to_string(), chain, true, token, emit);
         Ok(thread)
     }
@@ -663,7 +738,8 @@ impl Harness {
             this.end_turn(&thread_id);
             this.report_to_primary(&thread_id, &chain, by_user, &last, emit.clone())
                 .await;
-            this.flush_inbox(&thread_id, emit).await;
+            this.flush_inbox(&thread_id, emit.clone()).await;
+            this.after_goal_turn(&thread_id, &last, emit).await;
         });
     }
 
@@ -899,6 +975,7 @@ impl Harness {
             from_thread: None,
             skill: None,
             skills_list: None,
+            goal_note: None,
             trace: Some(RequestTrace {
                 turn_id: turn_id.to_string(),
                 round,

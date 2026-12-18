@@ -8,6 +8,7 @@ mod migrate;
 
 use std::sync::Arc;
 
+use harness_core::goal::GoalAction;
 use harness_core::harness::ChatEvent;
 use harness_core::log::LogEntry;
 use harness_core::mcp::catalog::Integration;
@@ -219,6 +220,24 @@ async fn send_message(
         .map_err(err)
 }
 
+/// Pause, resume or clear a thread's goal.
+#[tauri::command]
+async fn goal_action(
+    app: AppHandle,
+    harness: HarnessState<'_>,
+    thread_id: String,
+    action: GoalAction,
+) -> CmdResult<Thread> {
+    let emit = Arc::new(move |event: ChatEvent| {
+        let _ = app.emit(CHAT_EVENT, event);
+    });
+    harness
+        .inner()
+        .goal_action(&thread_id, action, emit)
+        .await
+        .map_err(err)
+}
+
 /// The HTTP request behind an assistant message, rebuilt for the inspector.
 #[tauri::command]
 async fn inspect_request(
@@ -285,6 +304,7 @@ pub fn run() {
             set_thread_model,
             set_system_prompt,
             send_message,
+            goal_action,
             stop_generation,
             is_generating,
             inspect_request,

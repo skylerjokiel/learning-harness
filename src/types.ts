@@ -97,6 +97,60 @@ export interface Message {
   raw?: { provider: string; model: string; content: unknown };
   /** How the model call behind an assistant reply went. */
   trace?: RequestTrace;
+  /** Set on a message the harness added to keep a goal going. */
+  goal_note?: GoalNote;
+}
+
+// ----- goals (crates/harness-core/src/goal.rs) -----
+
+export type GoalStatus = "active" | "paused" | "met" | "impossible" | "budget_limited";
+export type StepStatus = "pending" | "in_progress" | "done" | "blocked";
+export type Verdict = "met" | "not_met" | "impossible";
+export type GoalAction = "pause" | "resume" | "clear";
+
+export interface PlanStep {
+  title: string;
+  status: StepStatus;
+  note?: string;
+  /** The sub-thread working on the step. */
+  thread_id?: string;
+}
+
+/** One evaluation of the goal's condition, after a turn. */
+export interface GoalCheck {
+  turn: number;
+  verdict: Verdict;
+  reason: string;
+  at: string;
+  model: string;
+}
+
+export interface Goal {
+  id: string;
+  condition: string;
+  status: GoalStatus;
+  /** Why the harness paused or stopped it. */
+  status_reason?: string;
+  plan: PlanStep[];
+  started_at: string;
+  ended_at?: string;
+  turns: number;
+  max_turns: number;
+  idle_turns: number;
+  from_message: number;
+  checked_upto: number;
+  checks: GoalCheck[];
+}
+
+export interface GoalNote {
+  goal_id: string;
+  kind: "continue" | "budget" | "resume";
+}
+
+export interface GoalSettings {
+  max_turns: number;
+  evaluator_model: string;
+  max_wakeups_per_turn: number;
 }
 
 /** A skill as listed in the slash menu and in Settings. */
@@ -150,6 +204,8 @@ export interface Thread {
   status?: string;
   /** The tools this thread offers its model, fixed at its first request. */
   tool_set?: ToolSet;
+  /** The goal this thread works toward, set with /goal. */
+  goal?: Goal;
   messages: Message[];
 }
 
@@ -265,6 +321,8 @@ export interface ThreadSummary {
   status?: string;
   /** Start of the latest assistant reply. */
   last_reply?: string;
+  /** The state of the thread's goal, if it has one. */
+  goal_status?: GoalStatus;
 }
 
 export type LogKind = "post" | "spawned" | "result" | "ask" | "status";
@@ -320,6 +378,8 @@ export interface Settings {
   mcp_servers?: McpServerConfig[];
   /** Set once the default integrations were added. */
   integrations_seeded?: boolean;
+  /** How /goal runs. */
+  goal?: GoalSettings;
 }
 
 export const isAllowed = (s: Settings | null, model: string) =>
@@ -335,7 +395,8 @@ export type ChatEvent =
   | { type: "approval_requested"; request: ApprovalRequest }
   | { type: "approval_resolved"; thread_id: string; call_id: string; decision: ApprovalDecision }
   | { type: "log_appended"; primary_id: string; entry: LogEntry }
-  | { type: "finished"; thread_id: string; message: Message };
+  | { type: "finished"; thread_id: string; message: Message }
+  | { type: "goal_updated"; thread_id: string; goal: Goal | null };
 
 /** A global search result. Mirrors search::SearchHit. */
 export interface SearchHit {

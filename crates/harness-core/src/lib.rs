@@ -26,10 +26,13 @@
 //! * [`mcp`]: a client for MCP servers (stdio and Streamable HTTP), whose
 //!   tools models can call next to the built-in ones, with the user's
 //!   approval.
+//! * [`goal`]: `/goal <condition>`: plan with sub-threads, then keep working,
+//!   turn after turn, until an evaluator model judges the condition met.
 //! * [`trace`]: what the inspector shows about each model call (timing,
 //!   tokens, the request's shape, tools run), recorded as the harness works.
 
 pub mod error;
+pub mod goal;
 pub mod harness;
 pub mod log;
 pub mod mcp;

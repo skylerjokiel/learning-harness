@@ -59,6 +59,7 @@ const TOOL_LABELS: Record<string, string> = {
   set_status: "Set status",
   load_skill: "Loaded skill",
   save_skill: "Saved skill",
+  update_goal_plan: "Updated the goal's plan",
 };
 
 const INBOUND_LABELS: Record<InboundKind, string> = {
@@ -264,6 +265,7 @@ function CompactInbound({
 
 export function MessageView({ message, results, titles, roles, onOpenThread, onInspect, inspected }: MessageProps) {
   if (isToolResults(message)) return null;
+  if (message.goal_note) return <GoalNoteView message={message} />;
   const from = message.from_thread;
   if (from && (from.kind === "subthread_result" || from.kind === "ask")) {
     return (
@@ -338,6 +340,34 @@ function UserText({ text, skill }: { text: string; skill?: string }) {
     <div className="user-text">
       <span className="skill-chip">/{cmd.name}</span>
       {cmd.rest}
+    </div>
+  );
+}
+
+const GOAL_NOTE_LABELS = {
+  continue: "Goal check: not met yet",
+  budget: "Goal check: out of turns",
+  resume: "Goal resumed",
+} as const;
+
+/** A message the harness added to keep a goal going: one line, opens to the full text. */
+function GoalNoteView({ message }: { message: Message }) {
+  const [open, setOpen] = useState(false);
+  const text = message.parts.map((p) => (p.type === "text" ? p.text : "")).join("");
+  const kind = message.goal_note!.kind;
+  // The evaluator's reason is the first paragraph, after the label.
+  const reason = text.split("\n")[0].replace(/^Goal check[^:]*:\s*(not met yet\.)?\s*/, "");
+  return (
+    <div className={`goal-note ${kind}`}>
+      <button className="goal-note-head" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        <span className="goal-mark" aria-hidden>
+          ◎
+        </span>
+        <strong>{GOAL_NOTE_LABELS[kind]}</strong>
+        {kind !== "resume" && <span className="goal-note-reason">{reason}</span>}
+        <span className="muted small">{open ? "▾" : "▸"}</span>
+      </button>
+      {open && <div className="goal-note-body">{text}</div>}
     </div>
   );
 }
