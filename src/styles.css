@@ -149,6 +149,25 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
   font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .thread-link { font-weight: 600; }
+
+/* compare_models: answers side by side */
+.compare-prompt { font-style: italic; color: var(--muted); }
+.compare-grid { display: grid; gap: 8px; margin-top: 8px; }
+.compare-col {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; min-width: 0;
+}
+.compare-col.failed { border-color: var(--danger); }
+.compare-head { display: flex; align-items: baseline; gap: 8px; justify-content: space-between; }
+.compare-head .link { font-size: 12px; }
+.compare-stats { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 6px; }
+.compare-stats span {
+  font-size: 11px; padding: 1px 6px; border-radius: 999px; background: var(--panel); color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.compare-stats span.best { background: var(--accent); color: var(--accent-text); }
+.compare-reply { max-height: 22em; overflow: auto; font-size: 13px; }
+.compare-reply .md > :first-child { margin-top: 0; }
+@media (max-width: 720px) { .compare-grid { grid-template-columns: 1fr !important; } }
 .msg.inbound.subthread_result, .msg.inbound.ask { border-left-color: var(--muted); }
 
 /* Sub-threads, status and the family log */
