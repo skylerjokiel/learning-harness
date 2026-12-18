@@ -131,6 +131,13 @@ pub trait Provider: Send + Sync {
     /// reason (usually a missing API key).
     fn check_configured(&self, settings: &ProviderSettings) -> Option<String>;
 
+    /// Check that the credentials in `settings` actually work, with a cheap
+    /// call that uses no tokens. `None` when they do; otherwise why not.
+    /// Providers that can't check fall back to [`Self::check_configured`].
+    async fn verify_key(&self, settings: &ProviderSettings) -> Option<String> {
+        self.check_configured(settings)
+    }
+
     /// Start generating one assistant turn. The returned stream ends with a
     /// [`StreamEvent::Completed`] on success, or an `Err` item on failure.
     async fn stream(

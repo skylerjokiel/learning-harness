@@ -28,7 +28,7 @@ use crate::mcp::{self, McpManager, McpServerConfig, McpServerStatus, McpState};
 use crate::provider::{
     ChatRequest, Completion, ProviderInfo, ProviderRegistry, StreamEvent, ToolSpec,
 };
-use crate::settings::Settings;
+use crate::settings::{ProviderSettings, Settings};
 use crate::skills::{self, Skill, SkillInfo, SkillStore, SkillUse};
 use crate::store::ThreadStore;
 use crate::thread::{title_from, Message, Part, Role, Thread, ThreadSummary, DEFAULT_TITLE};
@@ -413,6 +413,22 @@ impl Harness {
         let provider = self.registry.get(provider_id)?;
         let settings = self.settings.read().await.provider(provider_id);
         Ok(provider.check_configured(&settings))
+    }
+
+    /// Check that a provider's credentials work, by calling it. With
+    /// `settings`, checks those (unsaved values from the Settings dialog);
+    /// otherwise the saved ones. `None` when the key works, else why not.
+    pub async fn verify_provider_key(
+        &self,
+        provider_id: &str,
+        settings: Option<ProviderSettings>,
+    ) -> Result<Option<String>> {
+        let provider = self.registry.get(provider_id)?;
+        let settings = match settings {
+            Some(s) => s,
+            None => self.settings.read().await.provider(provider_id),
+        };
+        Ok(provider.verify_key(&settings).await)
     }
 
     // ----- skills ---------------------------------------------------------------

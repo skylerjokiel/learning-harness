@@ -13,6 +13,7 @@ import type {
   LogEntry,
   McpServerConfig,
   McpServerStatus,
+  ProviderSettings,
   ProviderStatus,
   SearchHit,
   Settings,
@@ -33,6 +34,9 @@ function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
 export const api = {
   isMock: !inTauri,
   listProviders: () => call<ProviderStatus[]>("list_providers"),
+  /** Calls the provider to check a key (unsaved values allowed). null when it works, else why not. */
+  checkProviderKey: (providerId: string, settings: ProviderSettings) =>
+    call<string | null>("check_provider_key", { providerId, settings }),
   getSettings: () => call<Settings>("get_settings"),
   updateSettings: (settings: Settings) => call<Settings>("update_settings", { settings }),
   /** Each MCP server's state and tools; with connect, connects first. */

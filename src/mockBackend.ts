@@ -1177,6 +1177,19 @@ export const mockBackend = {
     switch (cmd) {
       case "list_providers":
         return r(providers);
+      case "check_provider_key": {
+        // Pretend: keys starting sk-ant- work. An empty key falls back to the
+        // environment variable, which the mock has unless the URL says ?nokey.
+        await new Promise((ok) => setTimeout(ok, 300));
+        const key: string = args.settings?.api_key?.trim() ?? "";
+        if (!key)
+          return r(
+            new URLSearchParams(location.search).has("nokey")
+              ? "no API key: add one in Settings or set the ANTHROPIC_API_KEY environment variable"
+              : null,
+          );
+        return r(key.startsWith("sk-ant-") ? null : "the API key was rejected (invalid x-api-key)");
+      }
       case "get_settings":
         return r(settings);
       case "update_settings":

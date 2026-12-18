@@ -165,6 +165,40 @@ impl Provider for AnthropicProvider {
         }
     }
 
+    async fn verify_key(&self, settings: &ProviderSettings) -> Option<String> {
+        let Some(key) = Self::api_key(settings) else {
+            return self.check_configured(settings);
+        };
+        // Listing models is free and needs a working key.
+        let base = Self::base_url(settings);
+        let resp = self
+            .http
+            .get(format!("{base}/v1/models?limit=1"))
+            .header("x-api-key", key)
+            .header("anthropic-version", API_VERSION)
+            .timeout(std::time::Duration::from_secs(15))
+            .send()
+            .await;
+        let resp = match resp {
+            Ok(r) => r,
+            Err(e) => return Some(format!("couldn't reach {base} to check the key: {e}")),
+        };
+        let status = resp.status();
+        if status.is_success() {
+            return None;
+        }
+        let text = resp.text().await.unwrap_or_default();
+        let detail = match api_error(status.as_u16(), &text) {
+            Error::Api { message, .. } => message,
+            e => e.to_string(),
+        };
+        Some(match status.as_u16() {
+            401 => format!("the API key was rejected ({detail})"),
+            403 => format!("the API key isn't allowed to use the API ({detail})"),
+            code => format!("checking the key failed with HTTP {code} ({detail})"),
+        })
+    }
+
     async fn stream(
         &self,
         settings: &ProviderSettings,

@@ -52,6 +52,65 @@ export function SettingsDialog({ settings, providers, skills, onSkillsChanged, o
 
   const [section, setSection] = useState<SectionId>("models");
 
+  // Models can only be picked from providers whose key works, so each key
+  // (saved or just typed) is checked against the provider, after a pause in
+  // typing.
+  const [keys, setKeys] = useState<Record<string, KeyState>>({});
+  const providerKeys = JSON.stringify(providers.map((p) => [p.id, draft.providers[p.id] ?? {}]));
+  useEffect(() => {
+    let stale = false;
+    setKeys(Object.fromEntries(providers.map((p) => [p.id, { state: "checking" } as KeyState])));
+    const timer = setTimeout(() => {
+      for (const p of providers) {
+        api
+          .checkProviderKey(p.id, draft.providers[p.id] ?? {})
+          .then((problem) => problem, (e) => `couldn't check the key: ${e}`)
+          .then((problem) => {
+            if (stale) return;
+            setKeys((k) => ({ ...k, [p.id]: problem ? { state: "bad", problem } : { state: "ok" } }));
+          });
+      }
+    }, 500);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [providerKeys]);
+  const keyOk = (providerId: string) => keys[providerId]?.state === "ok";
+  const providerOf = (modelId: string) => providers.find((p) => p.models.some((m) => m.id === modelId))?.id ?? "";
+  const anyKeyOk = providers.some((p) => keyOk(p.id));
+  const canPick = (modelId: string) => keyOk(providerOf(modelId)) && isAllowed(draft, modelId);
+  const optionNote = (modelId: string) =>
+    !keyOk(providerOf(modelId)) ? " (needs a valid API key)" : isAllowed(draft, modelId) ? "" : " (not allowed)";
+
+  // Says why models can't be picked, with a way to the API keys section.
+  const keyNotice = () => {
+    const blocked = providers.filter((p) => !keyOk(p.id));
+    if (blocked.length === 0) return null;
+    const checking = blocked.every((p) => keys[p.id]?.state !== "bad");
+    return (
+      <div className="notice key-notice" role="status">
+        {checking ? (
+          <span>Checking API keys…</span>
+        ) : (
+          <span>
+            {blocked
+              .filter((p) => keys[p.id]?.state === "bad")
+              .map((p) => p.display_name)
+              .join(", ")}{" "}
+            models can&apos;t be chosen until the provider has a working API key.
+          </span>
+        )}{" "}
+        {!checking && (
+          <button className="link" onClick={() => setSection("keys")}>
+            Add a key
+          </button>
+        )}
+      </div>
+    );
+  };
+
   // Every pane stays mounted (only the active one is shown), so a half-filled
   // skill or server form survives a trip to another section.
   const pane = (id: SectionId, body: ReactNode) => (
@@ -88,9 +147,11 @@ export function SettingsDialog({ settings, providers, skills, onSkillsChanged, o
             {pane(
               "models",
               <>
+                {keyNotice()}
                 <label>
                   Default model for new threads
                   <select
+                    disabled={!anyKeyOk}
                     value={`${draft.default_provider}::${draft.default_model}`}
                     onChange={(e) => {
                       const [p, m] = e.target.value.split("::");
@@ -100,9 +161,9 @@ export function SettingsDialog({ settings, providers, skills, onSkillsChanged, o
                     {providers.map((p) => (
                       <optgroup key={p.id} label={p.display_name}>
                         {p.models.map((m) => (
-                          <option key={m.id} value={`${p.id}::${m.id}`} disabled={!isAllowed(draft, m.id)}>
+                          <option key={m.id} value={`${p.id}::${m.id}`} disabled={!canPick(m.id)}>
                             {m.display_name}
-                            {isAllowed(draft, m.id) ? "" : " (not allowed)"}
+                            {optionNote(m.id)}
                           </option>
                         ))}
                       </optgroup>
@@ -116,6 +177,7 @@ export function SettingsDialog({ settings, providers, skills, onSkillsChanged, o
                     <input
                       type="checkbox"
                       checked={restricted}
+                      disabled={!anyKeyOk}
                       onChange={(e) => setAllowed(e.target.checked ? [draft.default_model] : [])}
                     />
                     Only allow these models (keeps testing cheap)
@@ -127,7 +189,10 @@ export function SettingsDialog({ settings, providers, skills, onSkillsChanged, o
                           <input
                             type="checkbox"
                             checked={draft.allowed_models.includes(m.id)}
-                            disabled={draft.allowed_models.length === 1 && draft.allowed_models[0] === m.id}
+                            disabled={
+                              !keyOk(providerOf(m.id)) ||
+                              (draft.allowed_models.length === 1 && draft.allowed_models[0] === m.id)
+                            }
                             onChange={(e) =>
                               setAllowed(
                                 e.target.checked
@@ -137,6 +202,7 @@ export function SettingsDialog({ settings, providers, skills, onSkillsChanged, o
                             }
                           />
                           {m.display_name}
+                          {keyOk(providerOf(m.id)) ? "" : " (needs a valid API key)"}
                         </label>
                       ))}
                     </div>
@@ -221,18 +287,20 @@ export function SettingsDialog({ settings, providers, skills, onSkillsChanged, o
                     }
                   />
                 </label>
+                {keyNotice()}
                 <label>
                   Model that checks whether a goal is met
                   <select
+                    disabled={!anyKeyOk}
                     value={goal.evaluator_model}
                     onChange={(e) => setDraft({ ...draft, goal: { ...goal, evaluator_model: e.target.value } })}
                   >
                     {providers.map((p) => (
                       <optgroup key={p.id} label={p.display_name}>
                         {p.models.map((m) => (
-                          <option key={m.id} value={m.id} disabled={!isAllowed(draft, m.id)}>
+                          <option key={m.id} value={m.id} disabled={!canPick(m.id)}>
                             {m.display_name}
-                            {isAllowed(draft, m.id) ? "" : " (not allowed)"}
+                            {optionNote(m.id)}
                           </option>
                         ))}
                       </optgroup>
@@ -297,9 +365,13 @@ export function SettingsDialog({ settings, providers, skills, onSkillsChanged, o
                         onChange={(e) => setProvider(p.id, "base_url", e.target.value)}
                       />
                     </label>
-                    <p className="muted small">
-                      {p.problem ? `Not ready: ${p.problem}.` : "Ready."} Keys are stored in plain text in the
-                      app&apos;s data folder.
+                    <p className={`muted small key-status ${keys[p.id]?.state ?? "checking"}`} role="status">
+                      {keys[p.id]?.state === "ok"
+                        ? "Key works."
+                        : keys[p.id]?.state === "bad"
+                          ? `Not ready: ${(keys[p.id] as { problem: string }).problem}.`
+                          : "Checking the key…"}{" "}
+                      Keys are stored in plain text in the app&apos;s data folder.
                     </p>
                   </fieldset>
                 ))}
@@ -321,6 +393,8 @@ export function SettingsDialog({ settings, providers, skills, onSkillsChanged, o
     </div>
   );
 }
+
+type KeyState = { state: "checking" } | { state: "ok" } | { state: "bad"; problem: string };
 
 type SectionId = "models" | "threads" | "skills" | "integrations" | "keys";
 
