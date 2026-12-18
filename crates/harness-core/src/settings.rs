@@ -39,6 +39,11 @@ pub struct Settings {
     /// family log and messages between primaries.
     #[serde(default = "yes")]
     pub thread_tools: bool,
+    /// Give threads the inspection tools: read the run data of any thread
+    /// (calls, tokens, timing, tools, reasoning) and, in primary threads,
+    /// run one prompt on several models to compare them.
+    #[serde(default = "yes")]
+    pub inspect_tools: bool,
     /// How many times threads may wake each other (start a turn in another
     /// thread) per message from the user. Past it, messages are still
     /// delivered but start nothing. 0 turns automatic turns off.
@@ -78,6 +83,7 @@ impl Default for Settings {
             providers: BTreeMap::new(),
             allowed_models: default_allowed_models(),
             thread_tools: true,
+            inspect_tools: true,
             max_wakeups_per_chain: DEFAULT_MAX_WAKEUPS,
             mcp_servers: Vec::new(),
             integrations_seeded: false,

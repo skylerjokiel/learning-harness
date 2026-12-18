@@ -65,6 +65,7 @@ let settings: Settings = {
   providers: {},
   allowed_models: ["claude-haiku-5-5"],
   thread_tools: true,
+  inspect_tools: true,
   max_wakeups_per_chain: 5,
   integrations_seeded: true,
   mcp_servers: [
@@ -174,7 +175,17 @@ const BUILTIN_DESCRIPTIONS: Record<string, string> = {
   set_status: "Set the one-line status other threads see for this thread.",
   load_skill: "Load a skill: a saved set of instructions for a kind of task.",
   save_skill: "Create or replace a skill, which the user can then run by typing /name.",
+  inspect_threads: "Inspect the harness's run data: every thread with its turns, calls, tokens, cost and time.",
+  inspect_thread: "Inspect one thread's run data: totals, then its model calls one by one.",
+  inspect_call: "Inspect one model call in full: prompt, tools, reasoning, reply and tool calls.",
+  compare_models: "Run the same prompt on several models in sub-threads and compare the replies.",
 };
+
+/** The inspection tools (see tool_specs in inspect.rs). */
+const inspectNames = (t: Thread) =>
+  settings.inspect_tools === false
+    ? []
+    : ["inspect_threads", "inspect_thread", "inspect_call", ...(t.parent_id ? [] : ["compare_models"])];
 
 function toolSetFor(thread: Thread): ToolSet {
   const builtin = [
@@ -185,6 +196,7 @@ function toolSetFor(thread: Thread): ToolSet {
       : []),
     "load_skill",
     "save_skill",
+    ...inspectNames(thread),
   ].map((name) => ({ name, description: BUILTIN_DESCRIPTIONS[name] ?? name, input_schema: { type: "object" } }));
   const set: ToolSet = { tools: builtin, mcp: [] };
   for (const s of settings.mcp_servers ?? []) {
@@ -361,12 +373,14 @@ function touch(t: Thread): Thread {
 // ----- traces, so the inspector has something to show ----------------------------
 
 /** Tools the core offers, by thread kind (see tool_specs in tools.rs). */
-const toolNames = (t: Thread) =>
-  settings.thread_tools
+const toolNames = (t: Thread) => [
+  ...(settings.thread_tools
     ? t.parent_id
       ? ["ask_primary", "post_to_log", "read_log", "set_status", "load_skill", "save_skill"]
       : ["list_threads", "read_thread", "send_to_primary", "spawn_subthread", "post_to_log", "read_log", "set_status", "load_skill", "save_skill"]
-    : ["load_skill", "save_skill"];
+    : ["load_skill", "save_skill"]),
+  ...inspectNames(t),
+];
 
 /** The turn each thread is in: its id and how many model calls it made. */
 const turns = new Map<string, { id: string; round: number }>();
@@ -647,12 +661,17 @@ function endTurn(thread: Thread, last: Message, chain: string, byUser: boolean) 
   thread.messages.push(last);
   touch(thread);
   emit({ type: "finished", thread_id: thread.id, message: last });
-  // A sub-thread reports back to its primary.
+  const waiter = compareWaiters.get(thread.id);
+  if (waiter) {
+    compareWaiters.delete(thread.id);
+    waiter(last);
+  }
+  // A sub-thread reports back to its primary (a comparison run only to the log).
   const parent = thread.parent_id && threads.get(thread.parent_id);
   const text = last.error ? `(the turn failed: ${last.error})` : textOf(last);
   if (parent && text) {
     log(parent.id, thread, "result", text);
-    if (!byUser) deliver(parent, [inbound(thread, "subthread_result", chain, text)]);
+    if (!byUser && !thread.comparison) deliver(parent, [inbound(thread, "subthread_result", chain, text)]);
   }
   const pending = inbox.get(thread.id);
   inbox.delete(thread.id);
@@ -681,6 +700,211 @@ function deliver(target: Thread, messages: Message[]): string {
 }
 
 type Call = { name: string; input: Record<string, unknown> };
+
+// ----- inspection and comparison (see crates/harness-core/src/inspect.rs) --------
+
+const compareWaiters = new Map<string, (last: Message) => void>();
+
+const priceOf = (id: string) => providers.flatMap((p) => p.models).find((m) => m.id === id)?.pricing;
+const round6 = (x: number) => Math.round(x * 1e6) / 1e6;
+
+function statsOf(messages: Message[]) {
+  const s = {
+    turns: 0,
+    model_calls: 0,
+    failed_calls: 0,
+    input_tokens: 0,
+    output_tokens: 0,
+    cost_usd: 0,
+    model_seconds: 0,
+    tool_calls: 0,
+    tool_errors: 0,
+    tools_used: {} as Record<string, number>,
+  };
+  const turnIds = new Set<string>();
+  let ms = 0;
+  for (const m of messages) {
+    if (m.role !== "assistant") continue;
+    s.model_calls++;
+    if (m.error) s.failed_calls++;
+    s.input_tokens += m.usage?.input_tokens ?? 0;
+    s.output_tokens += m.usage?.output_tokens ?? 0;
+    const p = m.model ? priceOf(m.model) : undefined;
+    if (p && m.usage) s.cost_usd += (m.usage.input_tokens * p.input + m.usage.output_tokens * p.output) / 1e6;
+    turnIds.add(m.trace?.turn_id ?? m.id);
+    ms += m.trace?.duration_ms ?? 0;
+    for (const part of m.parts)
+      if (part.type === "tool_call") {
+        s.tool_calls++;
+        s.tools_used[part.name] = (s.tools_used[part.name] ?? 0) + 1;
+      }
+    s.tool_errors += m.trace?.tool_runs?.filter((r) => r.is_error).length ?? 0;
+  }
+  s.turns = turnIds.size;
+  s.cost_usd = round6(s.cost_usd);
+  s.model_seconds = Math.round(ms / 100) / 10;
+  return s;
+}
+
+function inspectThreads(self: Thread): string {
+  const rows = [...threads.values()].map((t) => ({
+    thread_id: t.id,
+    title: t.title,
+    role: roleOf(t),
+    model: t.model,
+    ...(t.parent_id ? { parent_id: t.parent_id } : {}),
+    ...(t.comparison ? { compare_run: true } : {}),
+    ...(t.id === self.id ? { this_thread: true } : {}),
+    working: running.has(t.id),
+    stats: statsOf(t.messages),
+  }));
+  const sum = (k: "turns" | "model_calls" | "input_tokens" | "output_tokens" | "cost_usd" | "tool_calls") =>
+    rows.reduce((a, r) => a + r.stats[k], 0);
+  return JSON.stringify({
+    threads: rows,
+    totals: {
+      threads: rows.length,
+      turns: sum("turns"),
+      model_calls: sum("model_calls"),
+      input_tokens: sum("input_tokens"),
+      output_tokens: sum("output_tokens"),
+      cost_usd: round6(sum("cost_usd")),
+      tool_calls: sum("tool_calls"),
+    },
+    note: "cost_usd is an estimate at list prices.",
+  });
+}
+
+/** A canned answer per model, of different lengths, so a comparison has something to compare. */
+function cannedAnswer(modelId: string, prompt: string): { thinking: string; text: string } {
+  const topic = prompt.replace(/[.?!]+$/, "");
+  if (modelId.includes("opus"))
+    return {
+      thinking: "Worth covering the idea, a concrete example and the trap people fall into.",
+      text:
+        `**${topic}** (browser mock, canned by "Opus").\n\n` +
+        `Recursion means a function solves a problem by calling itself on a smaller piece of the same problem, ` +
+        `until it reaches a case small enough to answer directly (the *base case*).\n\n` +
+        "```python\ndef factorial(n):\n    if n <= 1:      # base case\n        return 1\n    return n * factorial(n - 1)\n```\n\n" +
+        `The usual trap is a missing or unreachable base case, which recurses until the stack overflows.`,
+    };
+  if (modelId.includes("sonnet"))
+    return {
+      thinking: "A definition and one example.",
+      text: `**${topic}** (browser mock, canned by "Sonnet").\n\nA function that calls itself on a smaller input until it hits a base case. Example: factorial(n) = n × factorial(n − 1), with factorial(1) = 1.`,
+    };
+  return {
+    thinking: "Keep it short.",
+    text: `(browser mock, canned by "Haiku") A function that calls itself on a smaller version of the problem until it reaches a simple base case.`,
+  };
+}
+
+/** compare_models, like the core's: one sub-thread per model, wait for all, return the replies. */
+function compareRound(thread: Thread, chain: string, byUser: boolean, prompt: string, models: string[], title: string) {
+  const callId = `toolu_${uid().slice(0, 8)}`;
+  const call: Part = { type: "tool_call", id: callId, name: "compare_models", input: { prompt, models, title } };
+  streamReply(
+    thread,
+    `The user wants the same prompt run on ${models.length} models. I'll use compare_models so each runs in its own sub-thread.`,
+    "",
+    [call],
+    (msg, stopped) => {
+      if (stopped) return endTurn(thread, msg, chain, byUser);
+      thread.messages.push(msg);
+      emit({ type: "message_added", thread_id: thread.id, message: msg });
+      running.set(thread.id, () => {});
+      const t0 = performance.now();
+      const group = uid();
+      let next = Math.max(0, ...[...threads.values()].filter((t) => t.parent_id === thread.id).map((t) => t.sub_number ?? 0));
+      const all = providers.flatMap((p) => p.models);
+      const subs = models.map((id) => {
+        const info = all.find((m) => m.id === id)!;
+        const sub: Thread = {
+          id: uid(),
+          title: `${info.display_name.replace(/^Claude /, "")} · ${title}`,
+          created_at: now(),
+          updated_at: now(),
+          provider: "anthropic",
+          model: id,
+          system_prompt: thread.system_prompt,
+          parent_id: thread.id,
+          sub_number: ++next,
+          comparison: group,
+          messages: [],
+        };
+        sub.tool_set = toolSetFor(sub);
+        threads.set(sub.id, sub);
+        return { sub, info };
+      });
+      log(thread.id, thread, "spawned", `Comparing ${subs.map((s) => s.info.display_name).join(", ")} on "${title}": ${prompt}`);
+      const done = new Map<string, { last: Message; seconds: number }>();
+      const finishAll = () => {
+        const results = subs.map(({ sub, info }) => {
+          const s = statsOf(sub.messages);
+          const r = done.get(sub.id)!;
+          return {
+            thread_id: sub.id,
+            model: info.id,
+            model_name: info.display_name,
+            model_calls: s.model_calls,
+            input_tokens: s.input_tokens,
+            output_tokens: s.output_tokens,
+            cost_usd: s.cost_usd,
+            model_seconds: s.model_seconds,
+            seconds: r.seconds,
+            reply: textOf(r.last),
+          };
+        });
+        const content = JSON.stringify({
+          comparison: title,
+          prompt,
+          results,
+          note: "Each run is a sub-thread (thread_id) you can look into with inspect_thread or inspect_call.",
+        });
+        const runs: ToolRun[] = [
+          { tool_call_id: callId, name: "compare_models", duration_ms: Math.round(performance.now() - t0), result_chars: content.length, is_error: false },
+        ];
+        msg.trace!.tool_runs = runs;
+        const resultMsg: Message = {
+          id: uid(),
+          role: "user",
+          parts: [{ type: "tool_result", tool_call_id: callId, name: "compare_models", content }],
+          created_at: now(),
+        };
+        thread.messages.push(resultMsg);
+        emit({ type: "message_added", thread_id: thread.id, message: resultMsg });
+        const longest = [...results].sort((a, b) => b.output_tokens - a.output_tokens)[0];
+        const fastest = [...results].sort((a, b) => a.seconds - b.seconds)[0];
+        const cheapest = [...results].sort((a, b) => a.cost_usd - b.cost_usd)[0];
+        const closing =
+          `Here's how the ${results.length} models compared on "${title}" (browser mock: the answers are canned, the numbers are measured).\n\n` +
+          `| Model | Time | Output tokens | Est. cost |\n|---|---|---|---|\n` +
+          results.map((r) => `| ${r.model_name} | ${r.seconds}s | ${r.output_tokens} | $${r.cost_usd.toFixed(5)} |`).join("\n") +
+          `\n\n- **Fastest:** ${fastest.model_name}.\n- **Cheapest:** ${cheapest.model_name}.\n` +
+          `- **Most thorough:** ${longest.model_name}, which added an example and a common mistake.\n\n` +
+          `All agree on the core idea. Open a run's sub-thread to inspect its calls.`;
+        streamReply(thread, "The runs are back; I'll compare length, speed and cost.", closing, [], (final) =>
+          endTurn(thread, final, chain, byUser),
+        );
+      };
+      subs.forEach(({ sub, info }, i) => {
+        compareWaiters.set(sub.id, (last) => {
+          done.set(sub.id, { last, seconds: Math.round((performance.now() - t0) / 100) / 10 });
+          if (done.size === subs.length) finishAll();
+        });
+        const task = inbound(thread, "task", chain, prompt);
+        sub.messages.push(task);
+        emit({ type: "message_added", thread_id: sub.id, message: task });
+        running.set(sub.id, () => {});
+        const a = cannedAnswer(info.id, prompt);
+        setTimeout(
+          () => streamReply(sub, a.thinking, a.text, [], (m) => endTurn(sub, m, chain, false)),
+          100 + i * 250,
+        );
+      });
+    },
+  );
+}
 
 /** Run one mock tool call, like the core's run_tool. */
 function runTool(thread: Thread, chain: string, call: Call): string {
@@ -712,6 +936,8 @@ function runTool(thread: Thread, chain: string, call: Call): string {
       const status = deliver(sub, [inbound(thread, "task", chain, i.task)]);
       return `Started ${roleOf(sub)} "${sub.title}" (thread_id ${sub.id}). ${status}`;
     }
+    case "inspect_threads":
+      return inspectThreads(thread);
     case "save_skill": {
       const s = saveSkill(i.name, i.description, i.instructions);
       return `Saved the skill /${s.name}. The user can run it by typing /${s.name} at the start of a message.`;
@@ -855,6 +1081,35 @@ function mockTurn(thread: Thread, chain: string, byUser: boolean) {
       [{ name: "mcp__weather__get_forecast", input: { city, days: 3 } }],
       `I'll get the forecast for ${city} from the weather server.`,
       (r) => (r[0].includes("°C") ? `Here's the next few days in **${city}**:\n\n${r[0]}` : `I couldn't get the forecast: ${r[0]}`),
+    );
+  }
+  const models = providers.flatMap((p) => p.models);
+  if (hasTool("compare_models") && /\bcompare\b/i.test(text)) {
+    const named = models
+      .map((m) => ({ id: m.id, at: text.toLowerCase().search(new RegExp(`\\b${m.id.split("-")[1]}\\b`)) }))
+      .filter((m) => m.at >= 0)
+      .sort((a, b) => a.at - b.at)
+      .map((m) => m.id);
+    const picked = named.length >= 2 ? named : named.length === 1 ? [named[0], named[0]] : ["claude-haiku-5-5", "claude-haiku-5-5"];
+    const prompt = /[:"“](.+?)["”]?$/.exec(text)?.[1]?.trim() || "Explain recursion in two sentences.";
+    return compareRound(thread, chain, byUser, prompt, picked.slice(0, 4), titleFrom(prompt));
+  }
+  if (hasTool("inspect_threads") && /\b(summari[sz]e|inspect|how many tokens|cost)\b/i.test(text)) {
+    const data = JSON.parse(inspectThreads(thread));
+    const rows = (data.threads as any[])
+      .map((r) => `| ${r.title} | ${r.role} | ${r.stats.turns} | ${r.stats.model_calls} | ${r.stats.input_tokens + r.stats.output_tokens} | $${r.stats.cost_usd.toFixed(5)} |`)
+      .join("\n");
+    return toolRound(
+      thread,
+      chain,
+      byUser,
+      [{ name: "inspect_threads", input: {} }],
+      "The user wants a summary of the run data. inspect_threads has every thread's totals.",
+      `Here's what the harness has recorded so far (browser mock, real counts from this session):\n\n` +
+        `| Thread | Role | Turns | Calls | Tokens | Est. cost |\n|---|---|---|---|---|---|\n${rows}\n\n` +
+        `In all: ${data.totals.threads} threads, ${data.totals.model_calls} model calls, ` +
+        `${data.totals.input_tokens + data.totals.output_tokens} tokens, about $${data.totals.cost_usd.toFixed(4)}. ` +
+        `Ask me about any one thread and I'll read its calls with inspect_thread.`,
     );
   }
   const target = settings.thread_tools && !thread.parent_id ? mentionedPrimary(thread, text) : undefined;

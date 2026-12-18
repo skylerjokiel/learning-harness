@@ -59,6 +59,9 @@ const TOOL_LABELS: Record<string, string> = {
   set_status: "Set status",
   load_skill: "Loaded skill",
   save_skill: "Saved skill",
+  inspect_threads: "Inspected the run data of all threads",
+  inspect_thread: "Inspected the run data of",
+  inspect_call: "Inspected",
 };
 
 const INBOUND_LABELS: Record<InboundKind, string> = {
@@ -104,6 +107,15 @@ function ToolCallView({
       : null;
   const status = !result ? "running" : result.is_error ? "error" : "ok";
   const mcp = mcpName(call.name);
+  if (call.name === "compare_models")
+    return <CompareView call={call} result={result} titles={titles} onOpenThread={onOpenThread} />;
+  // The inspection tools take a thread_id, part of a title, or nothing (this thread).
+  const inspects = call.name === "inspect_thread" || call.name === "inspect_call";
+  const inspected = inspects
+    ? `${call.name === "inspect_call" ? (typeof call.input.call === "number" ? `call ${call.input.call} of ` : "the latest call of ") : ""}${
+        target && titles.has(target) ? "" : target ? `"${target}"` : "this thread"
+      }`
+    : null;
   if (mcp) return <McpToolCallView call={call} result={result} server={mcp.server} tool={mcp.tool} />;
   return (
     <div className={`tool ${status}`}>
@@ -112,7 +124,8 @@ function ToolCallView({
           {status === "running" ? "…" : status === "error" ? "!" : "✓"}
         </span>
         <span>{TOOL_LABELS[call.name] ?? call.name}</span>
-        {target && (
+        {inspected && <span>{inspected}</span>}
+        {target && (!inspects || titles.has(target)) && (
           <ThreadLink id={target} title={titles.get(target) ?? "a deleted thread"} onOpen={onOpenThread} />
         )}
         {spawnedTitle && <strong>{spawnedTitle}</strong>}
@@ -128,6 +141,104 @@ function ToolCallView({
       {open && (
         <pre className="tool-details">
           {call.name}({JSON.stringify(call.input, null, 2)})
+          {result ? `\n\n→ ${result.content}` : ""}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+interface CompareResult {
+  thread_id: string;
+  model: string;
+  model_name: string;
+  reply?: string;
+  error?: string;
+  model_calls?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  cost_usd?: number | null;
+  seconds?: number;
+  tools_used?: Record<string, number>;
+}
+
+function parseCompare(content: string): { results: CompareResult[]; stopped?: string } | null {
+  try {
+    const v = JSON.parse(content);
+    return Array.isArray(v?.results) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/** compare_models: the same prompt on several models, their answers side by side. */
+function CompareView({
+  call,
+  result,
+  titles,
+  onOpenThread,
+}: {
+  call: Extract<Part, { type: "tool_call" }>;
+  result?: ToolResult;
+  titles: Map<string, string>;
+  onOpenThread: (id: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const status = !result ? "running" : result.is_error ? "error" : "ok";
+  const models = Array.isArray(call.input.models) ? (call.input.models as string[]) : [];
+  const prompt = typeof call.input.prompt === "string" ? call.input.prompt : "";
+  const data = result && !result.is_error ? parseCompare(result.content) : null;
+  const fastest = data ? Math.min(...data.results.map((r) => r.seconds ?? Infinity)) : null;
+  return (
+    <div className={`tool compare ${status}`}>
+      <div className="tool-head">
+        <span className="tool-icon" aria-hidden>
+          {status === "running" ? "…" : status === "error" ? "!" : "✓"}
+        </span>
+        <span>{status === "running" ? "Comparing" : "Compared"}</span>
+        <strong>{models.length} models</strong>
+        <button className="link tool-toggle" onClick={() => setOpen((o) => !o)}>
+          {open ? "Hide details" : "Details"}
+        </button>
+      </div>
+      {prompt && <div className="tool-message compare-prompt">{prompt}</div>}
+      {status === "running" && <div className="tool-running">Running {models.join(", ")} in sub-threads…</div>}
+      {result?.is_error && <div className="tool-result">{result.content}</div>}
+      {data && (
+        <div className="compare-grid" style={{ gridTemplateColumns: `repeat(${Math.min(data.results.length, 4)}, minmax(0, 1fr))` }}>
+          {data.results.map((r) => (
+            <div key={r.thread_id} className={`compare-col ${r.error ? "failed" : ""}`}>
+              <div className="compare-head">
+                <strong>{r.model_name}</strong>
+                {titles.has(r.thread_id) && (
+                  <button className="link" onClick={() => onOpenThread(r.thread_id)} title={titles.get(r.thread_id)}>
+                    Open run
+                  </button>
+                )}
+              </div>
+              <div className="compare-stats">
+                {r.seconds != null && (
+                  <span className={r.seconds === fastest && data.results.length > 1 ? "best" : ""}>{r.seconds}s</span>
+                )}
+                {r.output_tokens != null && <span>{r.output_tokens.toLocaleString()} out</span>}
+                {r.input_tokens != null && <span>{r.input_tokens.toLocaleString()} in</span>}
+                {r.cost_usd != null && <span>${r.cost_usd < 0.01 ? r.cost_usd.toFixed(5) : r.cost_usd.toFixed(3)}</span>}
+                {r.model_calls != null && r.model_calls > 1 && <span>{r.model_calls} calls</span>}
+              </div>
+              {r.error && <div className="msg-error">{r.error}</div>}
+              {r.reply && (
+                <div className="compare-reply">
+                  <Markdown text={r.reply} />
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      {data?.stopped && <div className="tool-result">{data.stopped}</div>}
+      {open && (
+        <pre className="tool-details">
+          compare_models({JSON.stringify(call.input, null, 2)})
           {result ? `\n\n→ ${result.content}` : ""}
         </pre>
       )}

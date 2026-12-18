@@ -229,6 +229,11 @@ pub struct Thread {
     /// to it, and prompt caching needs it). `None` until then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_set: Option<ToolSet>,
+    /// Set on the sub-threads one `compare_models` call started: an id the
+    /// runs of that comparison share. Their replies go back to the primary
+    /// as the tool's result, not as messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comparison: Option<String>,
     pub messages: Vec<Message>,
 }
 
@@ -250,6 +255,7 @@ impl Thread {
             status: None,
             drop_mismatched_thinking: false,
             tool_set: None,
+            comparison: None,
             messages: Vec::new(),
         }
     }

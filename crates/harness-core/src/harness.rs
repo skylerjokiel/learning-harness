@@ -338,6 +338,9 @@ impl Harness {
             Vec::new()
         };
         tools.extend(skill_tool_specs());
+        if settings.inspect_tools {
+            tools.extend(crate::inspect::tool_specs(thread.is_primary()));
+        }
         let mut set = ToolSet {
             tools,
             mcp: Vec::new(),
