@@ -656,3 +656,7 @@ kbd {
 .goal-note-reason { flex: 1; min-width: 0; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .goal-note-body { white-space: pre-wrap; font-size: 12px; color: var(--muted); padding: 6px 10px; }
 .settings-sub { margin: 18px 0 4px; font-size: 13px; }
+
+/* Settings: models wait for a working API key. */
+.key-notice { font-size: 13px; padding: 8px 10px; margin-bottom: 12px; border: 1px solid var(--warn-border); }
+.key-status.bad { color: var(--danger); }

@@ -15,6 +15,7 @@ use harness_core::mcp::catalog::Integration;
 use harness_core::mcp::{McpServerConfig, McpServerStatus};
 use harness_core::provider::ProviderInfo;
 use harness_core::search::SearchHit;
+use harness_core::settings::ProviderSettings;
 use harness_core::{
     ApprovalDecision, ApprovalRequest, Harness, ProviderRegistry, Settings, Skill, SkillInfo,
     Thread, ThreadSummary,
@@ -47,6 +48,20 @@ async fn list_providers(harness: HarnessState<'_>) -> CmdResult<Vec<ProviderStat
         out.push(ProviderStatus { info, problem });
     }
     Ok(out)
+}
+
+/// Calls the provider to check a key, possibly one not saved yet. `None`
+/// when it works, else why not.
+#[tauri::command]
+async fn check_provider_key(
+    harness: HarnessState<'_>,
+    provider_id: String,
+    settings: Option<ProviderSettings>,
+) -> CmdResult<Option<String>> {
+    harness
+        .verify_provider_key(&provider_id, settings)
+        .await
+        .map_err(err)
 }
 
 #[tauri::command]
@@ -280,6 +295,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             list_providers,
+            check_provider_key,
             get_settings,
             update_settings,
             mcp_status,
