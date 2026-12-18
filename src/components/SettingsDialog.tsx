@@ -244,6 +244,20 @@ export function SettingsDialog({ settings, providers, skills, onSkillsChanged, o
                   isn&apos;t allowed, the thread&apos;s own model checks. A plan step run in a sub-thread uses two
                   wake-ups (its task and its report).
                 </p>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={draft.inspect_tools ?? true}
+                    onChange={(e) => setDraft({ ...draft, inspect_tools: e.target.checked })}
+                  />
+                  Let threads inspect run data and compare models
+                </label>
+                <p className="muted small">
+                  Adds inspect_threads, inspect_thread and inspect_call, which read any thread&apos;s model calls,
+                  tokens, cost, timing, reasoning and tool calls, so you can ask a thread to summarize or explain a
+                  run. Orchestrators also get compare_models, which runs one prompt on several models in sub-threads
+                  and returns the answers side by side. Applies to new threads.
+                </p>
               </>,
             )}
 

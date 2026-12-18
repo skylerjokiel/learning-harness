@@ -200,6 +200,8 @@ export interface Thread {
   parent_id?: string;
   /** A sub-thread's number among its primary's sub-threads, from 1. */
   sub_number?: number;
+  /** Set on the sub-threads one compare_models call started. */
+  comparison?: string;
   /** One line the thread's model keeps up to date. */
   status?: string;
   /** The tools this thread offers its model, fixed at its first request. */
@@ -372,6 +374,8 @@ export interface Settings {
   allowed_models: string[];
   /** Give threads the coordination tools (status board, sub-threads, log). */
   thread_tools: boolean;
+  /** Give threads the inspection tools (run data of any thread, compare_models). */
+  inspect_tools: boolean;
   /** How many times threads may wake each other per message from the user. */
   max_wakeups_per_chain: number;
   /** MCP servers whose tools models may use. */

@@ -41,6 +41,9 @@ are canned. `node scripts/readme-screenshots.cjs` regenerates them.
   every model call, the tokens it used, how full the context window got and
   where the time went; per call, what was sent, what came back, the tools run
   and the exact HTTP request
+- Self-inspection (see below): threads can read the run data of any thread
+  (calls, tokens, cost, timing, reasoning, tool calls) to answer questions
+  about it, and run one prompt on several models to compare the answers
 - Skills (see below): type `/` to pick a saved set of instructions and run
   it; a built-in `/create-skill` writes new ones with you
 - Goals (see below): `/goal <condition>` plans with sub-threads, hands each
@@ -306,6 +309,26 @@ tools, model call...) until a reply asks for no tools; each loop is a
 *round*. The data comes from a `trace` the core saves on every assistant
 message (`crates/harness-core/src/trace.rs`). Replies saved before the
 inspector existed show their tokens and content but no timings.
+
+### Self-inspection and model comparison
+
+The models can read the same run data, so you can ask a thread things like
+"summarize what my other threads did and what it cost", "why did you call
+that tool?" or "compare Haiku and Sonnet on this prompt". The tools live in
+`crates/harness-core/src/inspect.rs` (Settings → Threads turns them off):
+
+| Tool | Who | What it returns |
+|---|---|---|
+| `inspect_threads` | all threads | Every thread (sub-threads too) with its turns, calls, tokens, estimated cost, model and tool time |
+| `inspect_thread` | all threads | One thread's totals and its calls one by one; optionally its last messages |
+| `inspect_call` | all threads | One call in full: what started the turn, system prompt, tools offered, request shape, reasoning, reply, each tool call with input and result |
+| `compare_models` | primaries | Runs one prompt in a new sub-thread per model (2 to 4, the same model twice is fine), waits for all, and returns the replies with tokens, cost and time |
+
+The chat shows a comparison as answers side by side, each with a link to its
+sub-thread. Comparison runs report back only as the tool's result, so they
+don't wake the primary again, and they can only use allowed models.
+
+![compare_models: three models' answers side by side](docs/screenshots/self-inspect/compare.png)
 
 ### Claude request settings
 

@@ -28,12 +28,16 @@
 //!   approval.
 //! * [`goal`]: `/goal <condition>`: plan with sub-threads, then keep working,
 //!   turn after turn, until an evaluator model judges the condition met.
+//! * [`inspect`]: tools that let a model read the harness's own run data
+//!   (any thread's calls, tokens, timing and reasoning) and run one prompt on
+//!   several models side by side.
 //! * [`trace`]: what the inspector shows about each model call (timing,
 //!   tokens, the request's shape, tools run), recorded as the harness works.
 
 pub mod error;
 pub mod goal;
 pub mod harness;
+pub mod inspect;
 pub mod log;
 pub mod mcp;
 pub mod provider;

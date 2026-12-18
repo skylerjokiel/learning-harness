@@ -284,7 +284,7 @@ pub(crate) struct CallContext<'a> {
 }
 
 impl CallContext<'_> {
-    fn from(&self, kind: InboundKind) -> ThreadRef {
+    pub(crate) fn from(&self, kind: InboundKind) -> ThreadRef {
         ThreadRef {
             id: self.thread.id.clone(),
             title: self.thread.title.clone(),
@@ -418,6 +418,7 @@ impl Harness {
                 self.tool_update_goal_plan(&cx.thread.id, input, cx.emit)
                     .await
             }
+            n if crate::inspect::is_inspect_tool(n) => self.run_inspect(cx, n, input).await,
             other => Err(format!("{other} is not available in this thread")),
         }
     }
@@ -781,7 +782,7 @@ impl Harness {
         "That thread is busy; it gets the message when its current turn ends.".to_string()
     }
 
-    async fn append_inbound(
+    pub(crate) async fn append_inbound(
         &self,
         target: &str,
         messages: Vec<Message>,
@@ -845,6 +846,9 @@ impl Harness {
         if by_user {
             return; // the user is talking to the sub-thread directly
         }
+        if thread.comparison.is_some() {
+            return; // compare_models waits for the reply and returns it itself
+        }
         let from = ThreadRef {
             id: thread.id.clone(),
             title: thread.title.clone(),
@@ -857,13 +861,13 @@ impl Harness {
     }
 }
 
-fn str_arg<'a>(input: &'a Value, key: &str) -> Result<&'a str, String> {
+pub(crate) fn str_arg<'a>(input: &'a Value, key: &str) -> Result<&'a str, String> {
     input[key]
         .as_str()
         .ok_or_else(|| format!("missing string field: {key}"))
 }
 
-fn nonempty<'a>(input: &'a Value, key: &str) -> Result<&'a str, String> {
+pub(crate) fn nonempty<'a>(input: &'a Value, key: &str) -> Result<&'a str, String> {
     let s = str_arg(input, key)?.trim();
     if s.is_empty() {
         Err(format!("{key} is empty"))
@@ -873,7 +877,7 @@ fn nonempty<'a>(input: &'a Value, key: &str) -> Result<&'a str, String> {
 }
 
 /// One message as a line of plain-text transcript, for `read_thread`.
-fn transcript_line(m: &Message) -> String {
+pub(crate) fn transcript_line(m: &Message) -> String {
     let mut pieces = Vec::new();
     for p in &m.parts {
         match p {
